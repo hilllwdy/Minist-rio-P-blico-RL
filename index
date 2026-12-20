@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sistema Integrado de Justiça e Investigação · Flórida</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=Source+Serif+4:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+
+  <!-- Supabase JS v2 + Exportação PDF/JPG -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+</head>
+<body>
+
+  <!-- TOPBAR -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-crest">⚖️</div>
+      <div>
+        <h1>DEPARTAMENTO DE JUSTIÇA &amp; MINISTÉRIO PÚBLICO</h1>
+        <span class="brand-sub">Portal Integrado de Investigações, Autos e Transparência</span>
+      </div>
+    </div>
+
+    <nav class="nav-tabs" id="mainNav">
+      <button class="tab-btn active" data-tab="public">Processos Finalizados (Público)</button>
+      <button class="tab-btn auth-only hidden" data-tab="cases">Investigações &amp; Processos</button>
+      <button class="tab-btn auth-only hidden" data-tab="docs" id="navDocs">Gerador de Documentos</button>
+      <button class="tab-btn mp-only hidden" data-tab="templates">Editor de Modelos</button>
+      <button class="tab-btn admin-only hidden" data-tab="admin">Administração &amp; Whitelist</button>
+    </nav>
+
+    <div class="topbar-right">
+      <!-- Notificações -->
+      <div class="notif-wrap auth-only hidden">
+        <button class="icon-btn" id="btnNotif" title="Notificações">
+          🔔 <span class="badge-count hidden" id="notifCount">0</span>
+        </button>
+        <div class="notif-dropdown hidden" id="notifDropdown">
+          <div class="notif-header">
+            <strong>Notificações</strong>
+            <button class="link-btn" onclick="markAllRead()">Marcar lidas</button>
+          </div>
+          <div class="notif-list" id="notifList"></div>
+        </div>
+      </div>
+
+      <!-- Usuário / Login -->
+      <div id="userBadge" class="user-badge hidden"></div>
+      <button class="btn-primary" id="btnOpenAuth" onclick="openModal('authModal')">Entrar / Cadastrar</button>
+      <button class="btn-light hidden" id="btnLogout" onclick="logout()">Sair</button>
+    </div>
+  </header>
+
+  <main class="container">
+
+    <!-- ABA 1: TRANSPARÊNCIA PÚBLICA (SEM LOGIN) -->
+    <section id="tab-public" class="tab-panel active">
+      <div class="panel-header">
+        <div>
+          <h2>Portal de Transparência — Processos Finalizados</h2>
+          <p class="muted">Consulta pública em tempo real de processos julgados e sentenças definitivas.</p>
+        </div>
+      </div>
+      <div id="publicCasesGrid" class="cards-grid"></div>
+    </section>
+
+    <!-- ABA 2: INVESTIGAÇÕES E PROCESSOS (AUTENTICADO) -->
+    <section id="tab-cases" class="tab-panel hidden">
+      <div class="panel-header">
+        <div>
+          <h2>Investigações &amp; Processos</h2>
+          <p class="muted" id="casesSubtitle">Acesso restrito conforme sua lotação e permissões.</p>
+        </div>
+        <button class="btn-primary hidden" id="btnNewCase" onclick="openModal('newCaseModal')">+ Nova Investigação</button>
+      </div>
+
+      <div class="filters-bar">
+        <input type="text" id="searchCase" placeholder="Buscar por nº do processo, título ou envolvido..." oninput="renderCases()" />
+        <select id="filterStatus" onchange="renderCases()">
+          <option value="">Todos os Status</option>
+          <option value="Aberta">Aberta</option>
+          <option value="Em Análise">Em Análise</option>
+          <option value="Denunciada">Denunciada</option>
+          <option value="Concluída">Concluída</option>
+        </select>
+      </div>
+
+      <div id="casesGrid" class="cards-grid"></div>
+    </section>
+
+    <!-- ABA 3: GERADOR DE DOCUMENTOS (RELATÓRIO DE CONDUTA / DENÚNCIA FL) -->
+    <section id="tab-docs" class="tab-panel hidden">
+      <div class="panel-header">
+        <div>
+          <h2>Gerador Oficial de Documentos</h2>
+          <p class="muted">Preencha, vincule a um processo ou exporte em PDF (A4) e JPG.</p>
+        </div>
+        <div class="actions-row">
+          <button class="btn-secondary" onclick="saveDocDraft()">Salvar Rascunho</button>
+          <button class="btn-secondary" onclick="saveDocToSystem()">Salvar no Processo</button>
+          <button class="btn-secondary" onclick="exportPaperJPG('docPaper')">Exportar JPG</button>
+          <button class="btn-primary" onclick="exportPaperPDF('docPaper')">Exportar PDF (A4)</button>
+        </div>
+      </div>
+
+      <div class="doc-workspace">
+        <aside class="doc-controls">
+          <div class="field">
+            <label>Modelo de Documento</label>
+            <select id="docTemplateSelect" onchange="loadSelectedTemplate()"></select>
+          </div>
+          <div class="field">
+            <label>Vincular ao Processo</label>
+            <select id="docCaseSelect"></select>
+          </div>
+          <div class="row-2">
+            <div class="field">
+              <label>Protocolo / Nº Processo</label>
+              <input type="text" id="fProtocol" oninput="renderDocPreview()" />
+            </div>
+            <div class="field">
+              <label>Investigado / Envolvido</label>
+              <input type="text" id="fInvestigated" placeholder="Nome do investigado" oninput="renderDocPreview()" />
+            </div>
+          </div>
+          <div class="field">
+            <label>Local do Crime / Destinatário</label>
+            <input type="text" id="fTarget" oninput="renderDocPreview()" />
+          </div>
+          <div class="field">
+            <label>Base Normativa / Assunto</label>
+            <input type="text" id="fBasis" oninput="renderDocPreview()" />
+          </div>
+          <div class="field">
+            <label>Título do Documento</label>
+            <input type="text" id="fTitle" oninput="renderDocPreview()" />
+          </div>
+          <div class="field">
+            <label>Corpo do Documento (editável)</label>
+            <textarea id="fBody" rows="12" oninput="renderDocPreview()"></textarea>
+          </div>
+          <div class="field">
+            <label>Nota de Alçada / Rodapé Institucional</label>
+            <textarea id="fScope" rows="2" oninput="renderDocPreview()"></textarea>
+          </div>
+          <div class="row-2">
+            <div class="field">
+              <label>Autoridade Signatária</label>
+              <input type="text" id="fSigName" oninput="renderDocPreview()" />
+            </div>
+            <div class="field">
+              <label>Cargo</label>
+              <input type="text" id="fSigRole" oninput="renderDocPreview()" />
+            </div>
+          </div>
+          <div class="field">
+            <label>Data</label>
+            <input type="text" id="fDate" oninput="renderDocPreview()" />
+          </div>
+        </aside>
+
+        <div class="paper-wrap">
+          <article id="docPaper" class="a4-paper">
+            <div class="paper-header">
+              <div class="paper-org" id="pOrg"></div>
+              <div class="paper-unit" id="pUnit"></div>
+            </div>
+            <div class="paper-meta">
+              <div><strong>PROCESSO / ATO:</strong> <span id="pProtocol"></span></div>
+              <div><strong>INVESTIGADO:</strong> <span id="pInvestigated"></span></div>
+              <div><strong>LOCAL / FORO:</strong> <span id="pTarget"></span></div>
+            </div>
+            <div class="paper-title" id="pTitle"></div>
+            <div class="paper-basis" id="pBasis"></div>
+            <div class="paper-body" id="pBody"></div>
+            <div class="paper-scope">
+              <strong>ALÇADA &amp; OBSERVAÇÃO INSTITUCIONAL</strong>
+              <span id="pScope"></span>
+            </div>
+            <div class="paper-footer">
+              <div class="paper-date">DATA: <span id="pDate"></span></div>
+              <div class="paper-sig">
+                <div class="sig-line"></div>
+                <div class="sig-name" id="pSigName"></div>
+                <div class="sig-role" id="pSigRole"></div>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ABA 4: EDITOR DE MODELOS (MP / DONA) -->
+    <section id="tab-templates" class="tab-panel hidden">
+      <div class="panel-header">
+        <div>
+          <h2>Editor de Modelos de Documentos</h2>
+          <p class="muted">Edite os textos-base e controle quais modelos ficam liberados para os Promotores.</p>
+        </div>
+      </div>
+      <div id="templatesAdminList" class="stack-list"></div>
+    </section>
+
+    <!-- ABA 5: ADMINISTRAÇÃO & WHITELIST (EXCLUSIVO DONA) -->
+    <section id="tab-admin" class="tab-panel hidden">
+      <div class="panel-header">
+        <div>
+          <h2>Administração Suprema — Whitelist &amp; Cargos</h2>
+          <p class="muted">Apenas a Dona do Site tem acesso a este painel.</p>
+        </div>
+      </div>
+
+      <div class="admin-grid">
+        <div class="card">
+          <h3>Pré-autorizar Usuário (Whitelist)</h3>
+          <form id="whitelistForm" onsubmit="addWhitelist(event)" class="form-stack">
+            <div class="field">
+              <label>Nome Completo Exato</label>
+              <input type="text" id="wlName" required />
+            </div>
+            <div class="row-2">
+              <div class="field">
+                <label>Matrícula / ID</label>
+                <input type="text" id="wlBadge" required placeholder="Ex: FBI-CID-01" />
+              </div>
+              <div class="field">
+                <label>Divisão / Órgão</label>
+                <input type="text" id="wlDivision" placeholder="Ex: CID, MP, OAB" />
+              </div>
+            </div>
+            <div class="field">
+              <label>Cargos Permitidos (selecione um ou mais)</label>
+              <div class="checkbox-grid" id="wlRolesChecks"></div>
+            </div>
+            <button type="submit" class="btn-primary">Adicionar à Whitelist</button>
+          </form>
+          <hr />
+          <h4>Registros na Whitelist</h4>
+          <div id="whitelistTable" class="mini-list"></div>
+        </div>
+
+        <div class="card">
+          <h3>Usuários Cadastrados &amp; Gestão Dinâmica de Cargos</h3>
+          <div id="usersTable" class="mini-list"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- MODAL: LOGIN / CADASTRO -->
+  <div class="modal hidden" id="authModal">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="authTitle">Acesso ao Sistema</h3>
+        <button class="close-btn" onclick="closeModal('authModal')">&times;</button>
+      </div>
+      <div class="auth-switch">
+        <button class="tab-btn active" id="btnShowLogin" onclick="toggleAuthMode('login')">Entrar</button>
+        <button class="tab-btn" id="btnShowRegister" onclick="toggleAuthMode('register')">Cadastrar (Whitelist)</button>
+      </div>
+
+      <form id="loginForm" onsubmit="handleLogin(event)" class="form-stack">
+        <div class="field">
+          <label>E-mail</label>
+          <input type="email" id="loginEmail" required />
+        </div>
+        <div class="field">
+          <label>Senha</label>
+          <input type="password" id="loginPassword" required />
+        </div>
+        <button type="submit" class="btn-primary">Entrar</button>
+      </form>
+
+      <form id="registerForm" onsubmit="handleRegister(event)" class="form-stack hidden">
+        <div class="field">
+          <label>Nome Completo (exatamente como autorizado)</label>
+          <input type="text" id="regName" required />
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label>Matrícula / ID</label>
+            <input type="text" id="regBadge" required />
+          </div>
+          <div class="field">
+            <label>Cargo Autorizado</label>
+            <select id="regRole" required></select>
+          </div>
+        </div>
+        <div class="field">
+          <label>E-mail para Login</label>
+          <input type="email" id="regEmail" required />
+        </div>
+        <div class="field">
+          <label>Senha (mín. 6 caracteres)</label>
+          <input type="password" id="regPassword" minlength="6" required />
+        </div>
+        <button type="submit" class="btn-primary">Validar Whitelist e Criar Conta</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: NOVA INVESTIGAÇÃO (FBI / MP) -->
+  <div class="modal hidden" id="newCaseModal">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>Nova Investigação</h3>
+        <button class="close-btn" onclick="closeModal('newCaseModal')">&times;</button>
+      </div>
+      <form id="newCaseForm" onsubmit="createCase(event)" class="form-stack">
+        <div class="row-2">
+          <div class="field">
+            <label>Número do Caso</label>
+            <input type="text" id="cNumber" required placeholder="Ex: CID-2026-8801" />
+          </div>
+          <div class="field">
+            <label>Divisão</label>
+            <select id="cDivision" required>
+              <option value="CID">FBI - CID</option>
+              <option value="HRT">FBI - HRT</option>
+              <option value="MED">FBI - MED</option>
+              <option value="MP">Ministério Público</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>Título da Investigação</label>
+          <input type="text" id="cTitle" required />
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label>Envolvidos / Investigados</label>
+            <input type="text" id="cInvolved" placeholder="Nomes separados por vírgula" />
+          </div>
+          <div class="field">
+            <label>Data dos Fatos</label>
+            <input type="date" id="cDate" />
+          </div>
+        </div>
+        <div class="field">
+          <label>Relatório / Descrição Inicial</label>
+          <textarea id="cDesc" rows="4" required></textarea>
+        </div>
+        <div class="field">
+          <label>Anexos Iniciais (.png, .jpg, .pdf — múltiplos permitidos)</label>
+          <input type="file" id="cFiles" multiple accept=".png,.jpg,.jpeg,.pdf" />
+        </div>
+        <button type="submit" class="btn-primary">Registrar e Enviar ao MP</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: DETALHES DO PROCESSO -->
+  <div class="modal hidden" id="caseDetailModal">
+    <div class="modal-box modal-xl">
+      <div class="modal-header">
+        <h3 id="cdTitle">Detalhes do Processo</h3>
+        <button class="close-btn" onclick="closeModal('caseDetailModal')">&times;</button>
+      </div>
+      <div id="caseDetailBody"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: VISUALIZAR SENTENÇA FINAL (PÚBLICO / EXPORTAÇÃO) -->
+  <div class="modal hidden" id="sentenceModal">
+    <div class="modal-box modal-xl">
+      <div class="modal-header">
+        <h3>Documento Final Consolidado — Sentença / Pena Deferida</h3>
+        <div class="actions-row">
+          <button class="btn-secondary" onclick="exportPaperJPG('sentencePaper')">Exportar JPG</button>
+          <button class="btn-primary" onclick="exportPaperPDF('sentencePaper')">Exportar PDF (A4)</button>
+          <button class="close-btn" onclick="closeModal('sentenceModal')">&times;</button>
+        </div>
+      </div>
+      <div class="paper-wrap">
+        <article id="sentencePaper" class="a4-paper"></article>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
