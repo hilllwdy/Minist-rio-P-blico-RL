@@ -375,7 +375,7 @@
     </div>
   </div>
 
-  <!-- MODAL: NOVA INVESTIGAÇÃO (FBI / MP) -->
+  <!-- MODAL: NOVA INVESTIGAÇÃO (COM ANEXOS ILIMITADOS E ORDENÁVEIS) -->
   <div class="modal hidden" id="newCaseModal" onclick="onModalBackdropClick(event, 'newCaseModal')">
     <div class="modal-box">
       <div class="modal-header">
@@ -416,11 +416,29 @@
           <label for="cDesc">Relatório / Descrição Inicial</label>
           <textarea id="cDesc" rows="4" required></textarea>
         </div>
+
         <div class="field">
-          <label for="cFiles">Anexos Iniciais (.png, .jpg, .pdf — múltiplos permitidos)</label>
-          <input type="file" id="cFiles" multiple accept=".png,.jpg,.jpeg,.pdf" />
+          <label for="cFiles">Anexos Iniciais (.png, .jpg, .jpeg, .pdf — sem limite de quantidade)</label>
+          <label class="file-dropzone" id="cFilesDropzone" for="cFiles">
+            <span class="dropzone-title">+ Adicionar arquivos ou imagens</span>
+            <span class="dropzone-sub">Você pode adicionar quantas vezes quiser; cada lote entra na sequência abaixo.</span>
+          </label>
+          <input class="sr-only-input" type="file" id="cFiles" multiple accept="image/png,image/jpeg,application/pdf,.png,.jpg,.jpeg,.pdf" onchange="handleNewCaseFilesSelected(this)" />
+
+          <div id="pendingFilesHeader" class="pending-files-header hidden">
+            <span id="pendingFilesCount"></span>
+            <button type="button" class="link-btn" onclick="clearPendingCaseFiles()">Limpar lista</button>
+          </div>
+          <div id="pendingFilesList" class="mini-list"></div>
+          <div id="newCaseUploadStatus" class="upload-status hidden">
+            <span id="newCaseUploadText"></span>
+            <div class="upload-progress-track">
+              <div class="upload-progress-fill" id="newCaseUploadFill"></div>
+            </div>
+          </div>
         </div>
-        <button type="submit" class="btn-primary">Registrar e Enviar ao MP</button>
+
+        <button type="submit" id="btnSubmitNewCase" class="btn-primary">Registrar e Enviar ao MP</button>
       </form>
     </div>
   </div>
@@ -433,6 +451,25 @@
         <button class="close-btn" type="button" onclick="closeModal('caseDetailModal')">&times;</button>
       </div>
       <div id="caseDetailBody"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: VISUALIZADOR AMPLIADO DE IMAGENS (LIGHTBOX) -->
+  <div class="modal hidden" id="imageLightboxModal" onclick="onModalBackdropClick(event, 'imageLightboxModal')">
+    <div class="modal-box modal-xl lightbox-box">
+      <div class="modal-header">
+        <h3 id="lightboxTitle">Visualização do Anexo</h3>
+        <div class="actions-row">
+          <a id="lightboxDownload" class="btn-secondary btn-sm link-button" href="#" target="_blank" rel="noopener">Abrir original</a>
+          <button class="close-btn" type="button" onclick="closeModal('imageLightboxModal')">&times;</button>
+        </div>
+      </div>
+      <div class="lightbox-body">
+        <button type="button" class="btn-secondary lightbox-nav" id="btnLightboxPrev" onclick="stepLightbox(-1)" aria-label="Imagem anterior">‹</button>
+        <img id="lightboxImg" class="lightbox-img" alt="Anexo da investigação" />
+        <button type="button" class="btn-secondary lightbox-nav" id="btnLightboxNext" onclick="stepLightbox(1)" aria-label="Próxima imagem">›</button>
+      </div>
+      <div class="lightbox-counter muted" id="lightboxCounter"></div>
     </div>
   </div>
 
