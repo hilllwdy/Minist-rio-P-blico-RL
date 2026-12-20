@@ -1,5 +1,5 @@
 // ============================================================================
-// CONFIGURAÇÃO DO SUPABASE (SUBSTITUA PELAS SUAS CHAVES)
+// CONFIGURAÇÃO DO SUPABASE
 // ============================================================================
 const SUPABASE_URL = 'https://zonddgihutotxjkcaoox.supabase.co';
 const SUPABASE_ANON_KEY = 'sb_publishable_qvck_-0rRcZe_9RXiINEkQ_n6BtvlK-';
@@ -18,50 +18,126 @@ const ALL_ROLES = [
   { id: 'defensoria', label: 'Defensoria Pública' }
 ];
 
+const MP_ROLES = ['admin', 'pgr', 'pge', 'corregedoria'];
+
 let currentUser = null;
 let currentProfile = null;
+let loadedUserId = null;
 let allCases = [];
 let allProfiles = [];
 let allTemplates = [];
 let activeCaseId = null;
+let activeCaseData = null;
+let activeCaseDocs = [];
+let previewWidth = 390;
+let previewHeight = 844;
+
+// ============================================================================
+// UTILITÁRIOS
+// ============================================================================
+function esc(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function statusSlug(status) {
+  return String(status || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, '-');
+}
+
+function roleLabel(roleId) {
+  return ALL_ROLES.find(r => r.id === roleId)?.label || roleId.toUpperCase();
+}
+
+function getProfileName(id) {
+  return allProfiles.find(p => p.id === id)?.full_name || 'Usuário';
+}
+
+function hasRole(...roles) {
+  if (!currentProfile || !Array.isArray(currentProfile.roles)) return false;
+  return roles.some(r => currentProfile.roles.includes(r));
+}
+
+function syncBodyScrollLock() {
+  const anyOpen =
+    !document.getElementById('notifOverlay').classList.contains('hidden') ||
+    !document.getElementById('mobilePreviewOverlay').classList.contains('hidden') ||
+    Array.from(document.querySelectorAll('.modal')).some(m => !m.classList.contains('hidden'));
+  document.body.classList.toggle('no-scroll', anyOpen);
+}
 
 // ============================================================================
 // INICIALIZAÇÃO E AUTENTICAÇÃO
 // ============================================================================
 window.addEventListener('DOMContentLoaded', async () => {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('preview') === '1') {
+    document.body.classList.add('is-preview');
+  }
+
   initRoleSelects();
   setupTabs();
+  updatePaperScales();
+  window.addEventListener('resize', () => {
+    updatePaperScales();
+    if (!document.getElementById('mobilePreviewOverlay').classList.contains('hidden')) {
+      applyPreviewDimensions(previewWidth, previewHeight);
+    }
+  });
+  document.addEventListener('keydown', handleEscapeKey);
+
   await loadPublicCases();
 
   const { data: { session } } = await sb.auth.getSession();
-  if (session) await onUserLoggedIn(session.user);
+  if (session?.user) await onUserLoggedIn(session.user);
 
   sb.auth.onAuthStateChange(async (_event, session) => {
-    if (session) await onUserLoggedIn(session.user);
-    else onUserLoggedOut();
+    if (session?.user) {
+      if (loadedUserId !== session.user.id) {
+        await onUserLoggedIn(session.user);
+      }
+    } else if (loadedUserId !== null) {
+      onUserLoggedOut();
+    }
   });
 
   setupRealtime();
 });
 
+function handleEscapeKey(e) {
+  if (e.key !== 'Escape') return;
+  if (!document.getElementById('notifOverlay').classList.contains('hidden')) return closeNotifModal();
+  if (!document.getElementById('mobilePreviewOverlay').classList.contains('hidden')) return closeMobilePreview();
+  for (const id of ['docViewModal', 'sentenceModal', 'caseDetailModal', 'newCaseModal', 'authModal']) {
+    const el = document.getElementById(id);
+    if (el && !el.classList.contains('hidden')) return closeModal(id);
+  }
+}
+
 function initRoleSelects() {
   const regRole = document.getElementById('regRole');
   const wlChecks = document.getElementById('wlRolesChecks');
-  ALL_ROLES.forEach(r => {
-    regRole.innerHTML += `<option value="${r.id}">${r.label}</option>`;
-    wlChecks.innerHTML += `<label><input type="checkbox" value="${r.id}"> ${r.label}</label>`;
-  });
-}
-
-function hasRole(...roles) {
-  if (!currentProfile) return false;
-  return roles.some(r => currentProfile.roles.includes(r));
+  regRole.innerHTML = ALL_ROLES.map(r => `<option value="${esc(r.id)}">${esc(r.label)}</option>`).join('');
+  wlChecks.innerHTML = ALL_ROLES.map(r =>
+    `<label><input type="checkbox" value="${esc(r.id)}"> ${esc(r.label)}</label>`
+  ).join('');
 }
 
 async function onUserLoggedIn(user) {
+  loadedUserId = user.id;
   currentUser = user;
-  const { data: profile } = await sb.from('profiles').select('*').eq('id', user.id).single();
-  if (!profile) return;
+  const { data: profile, error } = await sb.from('profiles').select('*').eq('id', user.id).single();
+  if (error || !profile) {
+    loadedUserId = null;
+    return;
+  }
   currentProfile = profile;
 
   document.getElementById('btnOpenAuth').classList.add('hidden');
@@ -69,19 +145,26 @@ async function onUserLoggedIn(user) {
   const badge = document.getElementById('userBadge');
   badge.classList.remove('hidden');
   badge.textContent = `${profile.full_name} (${profile.roles.join(', ').toUpperCase()})`;
+  badge.title = `${profile.full_name} — ${profile.roles.map(roleLabel).join(', ')}`;
 
   document.querySelectorAll('.auth-only').forEach(el => el.classList.remove('hidden'));
-  if (hasRole('admin', 'pgr', 'pge', 'corregedoria')) {
-    document.querySelectorAll('.mp-only').forEach(el => el.classList.remove('hidden'));
-  }
-  if (hasRole('admin')) {
-    document.querySelectorAll('.admin-only').forEach(el => el.classList.remove('hidden'));
-  }
-  if (hasRole('admin', 'pgr', 'pge', 'corregedoria', 'fbi_cid', 'fbi_hrt', 'fbi_med')) {
-    document.getElementById('btnNewCase').classList.remove('hidden');
-  }
-  if (!hasRole('admin', 'pgr', 'pge', 'corregedoria', 'promotor')) {
-    document.getElementById('navDocs').classList.add('hidden');
+  document.querySelectorAll('.mp-only').forEach(el => el.classList.toggle('hidden', !hasRole(...MP_ROLES)));
+  document.querySelectorAll('.admin-only').forEach(el => el.classList.toggle('hidden', !hasRole('admin')));
+  document.getElementById('btnNewCase').classList.toggle(
+    'hidden',
+    !hasRole(...MP_ROLES, 'fbi_cid', 'fbi_hrt', 'fbi_med')
+  );
+  document.getElementById('navDocs').classList.toggle(
+    'hidden',
+    !hasRole(...MP_ROLES, 'promotor')
+  );
+
+  // Pré-seleciona a divisão correta do FBI se aplicável
+  const divSelect = document.getElementById('cDivision');
+  if (divSelect) {
+    if (hasRole('fbi_hrt') && !hasRole(...MP_ROLES)) divSelect.value = 'HRT';
+    else if (hasRole('fbi_med') && !hasRole(...MP_ROLES)) divSelect.value = 'MED';
+    else if (hasRole('fbi_cid') && !hasRole(...MP_ROLES)) divSelect.value = 'CID';
   }
 
   await Promise.all([loadProfiles(), loadCases(), loadTemplates(), loadNotifications()]);
@@ -89,12 +172,16 @@ async function onUserLoggedIn(user) {
 }
 
 function onUserLoggedOut() {
+  loadedUserId = null;
   currentUser = null;
   currentProfile = null;
+  activeCaseId = null;
+  activeCaseData = null;
   document.getElementById('btnOpenAuth').classList.remove('hidden');
   document.getElementById('btnLogout').classList.add('hidden');
   document.getElementById('userBadge').classList.add('hidden');
   document.querySelectorAll('.auth-only, .mp-only, .admin-only').forEach(el => el.classList.add('hidden'));
+  closeNotifModal();
   switchTab('public');
 }
 
@@ -115,19 +202,19 @@ async function handleRegister(e) {
   const email = document.getElementById('regEmail').value.trim();
   const password = document.getElementById('regPassword').value;
 
-  // 1. Validar Whitelist via RPC seguro
   const { data: wl, error: wlErr } = await sb.rpc('check_whitelist', {
     p_name: fullName, p_badge: badge, p_role: role
   });
-  if (wlErr || !wl || wl.length === 0) {
+  if (wlErr) {
+    return alert('Erro técnico no Supabase: ' + wlErr.message);
+  }
+  if (!wl || wl.length === 0) {
     return alert('Cadastro negado: Nome, Matrícula ou Cargo não conferem com a Whitelist ou já foram utilizados.');
   }
 
-  // 2. Criar conta no Auth
   const { data: signUpData, error: authErr } = await sb.auth.signUp({ email, password });
   if (authErr) return alert('Erro no cadastro: ' + authErr.message);
 
-  // 3. Vincular Profile e marcar Whitelist como usada
   const { error: compErr } = await sb.rpc('complete_registration', { p_whitelist_id: wl[0].id });
   if (compErr) return alert('Erro ao finalizar perfil: ' + compErr.message);
 
@@ -148,17 +235,30 @@ function setupRealtime() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'cases' }, () => {
       loadPublicCases();
       if (currentUser) loadCases();
-      if (activeCaseId) openCaseDetail(activeCaseId);
+      if (activeCaseId && !document.getElementById('caseDetailModal').classList.contains('hidden')) {
+        openCaseDetail(activeCaseId, true);
+      }
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'case_comments' }, () => {
-      if (activeCaseId) openCaseDetail(activeCaseId);
+      if (activeCaseId && !document.getElementById('caseDetailModal').classList.contains('hidden')) {
+        openCaseDetail(activeCaseId, true);
+      }
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'case_attachments' }, () => {
-      if (activeCaseId) openCaseDetail(activeCaseId);
+      if (activeCaseId && !document.getElementById('caseDetailModal').classList.contains('hidden')) {
+        openCaseDetail(activeCaseId, true);
+      }
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'case_documents' }, () => {
+      if (activeCaseId && !document.getElementById('caseDetailModal').classList.contains('hidden')) {
+        openCaseDetail(activeCaseId, true);
+      }
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'case_defense' }, () => {
       if (currentUser) loadCases();
-      if (activeCaseId) openCaseDetail(activeCaseId);
+      if (activeCaseId && !document.getElementById('caseDetailModal').classList.contains('hidden')) {
+        openCaseDetail(activeCaseId, true);
+      }
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications' }, () => {
       if (currentUser) loadNotifications();
@@ -167,6 +267,102 @@ function setupRealtime() {
       if (currentUser) loadTemplates();
     })
     .subscribe();
+}
+
+// ============================================================================
+// MOBILE PREVIEW ADAPTATIVO & ESCALA DO A4
+// ============================================================================
+function updatePaperScales() {
+  const vw = window.innerWidth;
+  // Dentro de modal/aba há margens laterais; usa toda a largura disponível com folga
+  const avail = Math.min(vw - 44, 794);
+  const scale = Math.max(0.32, Math.min(1, avail / 794));
+  document.documentElement.style.setProperty('--paper-scale', scale.toFixed(3));
+
+  requestAnimationFrame(() => {
+    [
+      ['docPaper', 'docPaperScaleBox'],
+      ['sentencePaper', 'sentenceScaleBox'],
+      ['docViewPaper', 'docViewScaleBox']
+    ].forEach(([paperId, boxId]) => {
+      const paper = document.getElementById(paperId);
+      const box = document.getElementById(boxId);
+      if (!paper || !box || paper.offsetHeight === 0) return;
+      box.style.height = `${Math.ceil(paper.offsetHeight * scale)}px`;
+    });
+  });
+}
+
+function openMobilePreview() {
+  const overlay = document.getElementById('mobilePreviewOverlay');
+  const iframe = document.getElementById('previewFrame');
+  overlay.classList.remove('hidden');
+  syncBodyScrollLock();
+
+  const url = new URL(window.location.href);
+  url.searchParams.set('preview', '1');
+  if (iframe.src !== url.toString()) {
+    iframe.src = url.toString();
+  }
+  applyPreviewDimensions(previewWidth, previewHeight);
+}
+
+function closeMobilePreview() {
+  document.getElementById('mobilePreviewOverlay').classList.add('hidden');
+  syncBodyScrollLock();
+}
+
+function onPreviewOverlayClick(e) {
+  if (e.target.id === 'mobilePreviewOverlay') closeMobilePreview();
+}
+
+function setPreviewDevice(w, h, btnEl) {
+  previewWidth = w;
+  previewHeight = h;
+  document.getElementById('previewWidthRange').value = w;
+  document.getElementById('previewHeightRange').value = h;
+  document.querySelectorAll('.preset-btn[data-preset]').forEach(b => b.classList.remove('active'));
+  if (btnEl) btnEl.classList.add('active');
+  applyPreviewDimensions(w, h);
+}
+
+function rotatePreview() {
+  const w = previewHeight;
+  const h = previewWidth;
+  previewWidth = Math.min(1080, Math.max(320, w));
+  previewHeight = Math.min(1080, Math.max(320, h));
+  document.getElementById('previewWidthRange').value = Math.min(860, previewWidth);
+  document.getElementById('previewHeightRange').value = Math.min(1080, previewHeight);
+  document.querySelectorAll('.preset-btn[data-preset]').forEach(b => b.classList.remove('active'));
+  applyPreviewDimensions(previewWidth, previewHeight);
+}
+
+function updateCustomPreviewSize() {
+  const w = Number(document.getElementById('previewWidthRange').value);
+  const h = Number(document.getElementById('previewHeightRange').value);
+  previewWidth = w;
+  previewHeight = h;
+  document.querySelectorAll('.preset-btn[data-preset]').forEach(b => b.classList.remove('active'));
+  applyPreviewDimensions(w, h);
+}
+
+function applyPreviewDimensions(w, h) {
+  const stage = document.getElementById('previewStage');
+  const wrap = document.getElementById('previewDeviceWrap');
+  const iframe = document.getElementById('previewFrame');
+  document.getElementById('previewDimBadge').textContent = `${w} × ${h} px`;
+
+  iframe.style.width = `${w}px`;
+  iframe.style.height = `${h}px`;
+
+  requestAnimationFrame(() => {
+    const outerW = w + 26;
+    const outerH = h + 46;
+    const availW = Math.max(240, stage.clientWidth - 20);
+    const availH = Math.max(240, stage.clientHeight - 20);
+    const fitScale = Math.min(1, availW / outerW, availH / outerH);
+    wrap.style.transform = `scale(${fitScale.toFixed(3)})`;
+  });
 }
 
 // ============================================================================
@@ -183,47 +379,53 @@ async function loadPublicCases() {
     grid.innerHTML = '<p class="muted">Nenhum processo concluído publicado até o momento.</p>';
     return;
   }
-  grid.innerHTML = data.map(c => `
-    <div class="card case-card">
-      <div class="case-top">
-        <span class="case-num">${c.case_number} · ${c.division}</span>
-        <span class="status-badge status-Concluída">Concluída</span>
+  grid.innerHTML = data.map(c => {
+    const ruling = c.judge_ruling || '';
+    const snippet = ruling.length > 140 ? `${ruling.slice(0, 140)}...` : ruling;
+    return `
+      <div class="card case-card">
+        <div class="case-top">
+          <span class="case-num">${esc(c.case_number)} · ${esc(c.division)}</span>
+          <span class="status-badge status-concluida">Concluída</span>
+        </div>
+        <strong>${esc(c.title)}</strong>
+        <p class="muted">Envolvidos: ${esc(c.involved_parties || 'Não informado')}</p>
+        <p style="font-size:12.5px;margin:4px 0;"><strong>Pena / Despacho:</strong> ${esc(snippet)}</p>
+        <button class="btn-primary" type="button" onclick="openPublicSentence('${esc(c.id)}')">Ver Sentença Final (PDF/JPG)</button>
       </div>
-      <strong>${c.title}</strong>
-      <p class="muted">Envolvidos: ${c.involved_parties || 'Não informado'}</p>
-      <p style="font-size:12.5px;margin:4px 0;"><strong>Pena / Despacho:</strong> ${(c.judge_ruling || '').slice(0, 140)}...</p>
-      <button class="btn-primary" onclick="openPublicSentence('${c.id}')">Ver Sentença Final (PDF/JPG)</button>
-    </div>
-  `).join('');
+    `;
+  }).join('');
 }
 
 async function openPublicSentence(caseId) {
   const { data: c } = await sb.from('cases').select('*').eq('id', caseId).single();
   if (!c) return;
   const paper = document.getElementById('sentencePaper');
+  paper.style.setProperty('--doc-accent', '#1b2a4a');
   paper.innerHTML = `
     <div class="paper-header">
       <div class="paper-org">DEPARTAMENTO DE JUSTIÇA · ESTADO DA FLÓRIDA</div>
       <div class="paper-unit">DOCUMENTO FINAL CONSOLIDADO — TRANSPARÊNCIA PÚBLICA</div>
     </div>
     <div class="paper-meta">
-      <div><strong>PROCESSO:</strong> ${c.case_number} (${c.division})</div>
-      <div><strong>TÍTULO:</strong> ${c.title}</div>
-      <div><strong>ENVOLVIDOS:</strong> ${c.involved_parties || 'N/A'}</div>
-      <div><strong>STATUS:</strong> CONCLUÍDO / JULGADO EM ${new Date(c.concluded_at || c.updated_at).toLocaleDateString('pt-BR')}</div>
+      <div><strong>PROCESSO:</strong> ${esc(c.case_number)} (${esc(c.division)})</div>
+      <div><strong>TÍTULO:</strong> ${esc(c.title)}</div>
+      <div><strong>ENVOLVIDOS:</strong> ${esc(c.involved_parties || 'N/A')}</div>
+      <div><strong>STATUS:</strong> CONCLUÍDO / JULGADO EM ${esc(new Date(c.concluded_at || c.updated_at).toLocaleDateString('pt-BR'))}</div>
     </div>
     <div class="paper-title">SÍNTESE DO PROCESSO E DESPACHO FINAL DO JUÍZO</div>
     <div class="paper-body"><strong>I. RELATÓRIO RESUMIDO DOS FATOS</strong>
-${c.description}
+${esc(c.description)}
 
 <strong>II. DESPACHO DO JUIZ / PENA DEFERIDA</strong>
-${c.judge_ruling || 'Sentença registrada nos autos.'}</div>
+${esc(c.judge_ruling || 'Sentença registrada nos autos.')}</div>
     <div class="paper-scope">
       <strong>REGISTRO PÚBLICO OFICIAL</strong>
       Documento gerado automaticamente pelo Sistema Integrado de Justiça após conclusão definitiva do processo.
     </div>
   `;
   openModal('sentenceModal');
+  updatePaperScales();
 }
 
 // ============================================================================
@@ -239,10 +441,9 @@ async function loadCases() {
   allCases = data || [];
   renderCases();
 
-  // Atualiza select de casos no Gerador de Documentos
   const sel = document.getElementById('docCaseSelect');
   sel.innerHTML = '<option value="">-- Selecione um processo --</option>' +
-    allCases.map(c => `<option value="${c.id}">${c.case_number} — ${c.title}</option>`).join('');
+    allCases.map(c => `<option value="${esc(c.id)}">${esc(c.case_number)} — ${esc(c.title)}</option>`).join('');
 }
 
 function renderCases() {
@@ -261,14 +462,14 @@ function renderCases() {
   grid.innerHTML = filtered.map(c => `
     <div class="card case-card">
       <div class="case-top">
-        <span class="case-num">${c.case_number} · ${c.division}</span>
-        <span class="status-badge status-${c.status}">${c.status}</span>
+        <span class="case-num">${esc(c.case_number)} · ${esc(c.division)}</span>
+        <span class="status-badge status-${statusSlug(c.status)}">${esc(c.status)}</span>
       </div>
-      <strong>${c.title}</strong>
-      <p class="muted">Envolvidos: ${c.involved_parties || 'N/A'}</p>
+      <strong>${esc(c.title)}</strong>
+      <p class="muted">Envolvidos: ${esc(c.involved_parties || 'N/A')}</p>
       <div class="actions-row" style="margin-top:auto;">
-        <button class="btn-primary" onclick="openCaseDetail('${c.id}')">Abrir Autos</button>
-        ${hasRole('admin') ? `<button class="btn-danger" onclick="deleteCase('${c.id}')">Excluir</button>` : ''}
+        <button class="btn-primary" type="button" onclick="openCaseDetail('${esc(c.id)}')">Abrir Autos</button>
+        ${hasRole('admin') ? `<button class="btn-danger" type="button" onclick="deleteCase('${esc(c.id)}')">Excluir</button>` : ''}
       </div>
     </div>
   `).join('');
@@ -289,14 +490,12 @@ async function createCase(e) {
   const { data: created, error } = await sb.from('cases').insert(payload).select().single();
   if (error) return alert('Erro ao criar investigação: ' + error.message);
 
-  // Upload de múltiplos anexos
   const files = document.getElementById('cFiles').files;
   for (const file of files) {
     await uploadAttachment(created.id, file);
   }
 
-  // Notifica todos do MP
-  const mpUsers = allProfiles.filter(p => p.roles.some(r => ['admin', 'pgr', 'pge', 'corregedoria'].includes(r)));
+  const mpUsers = allProfiles.filter(p => p.roles.some(r => MP_ROLES.includes(r)));
   for (const u of mpUsers) {
     await sendNotification(u.id, created.id, 'Nova Investigação Enviada', `${currentProfile.full_name} enviou o caso ${created.case_number}.`);
   }
@@ -310,19 +509,24 @@ async function uploadAttachment(caseId, file) {
   const { error: upErr } = await sb.storage.from('case-files').upload(path, file);
   if (upErr) return alert('Erro no upload: ' + upErr.message);
 
-  await sb.from('case_attachments').insert({
+  const { error: dbErr } = await sb.from('case_attachments').insert({
     case_id: caseId,
     uploaded_by: currentUser.id,
     file_name: file.name,
     file_path: path,
     file_type: file.type || 'application/octet-stream'
   });
+  if (dbErr) alert('Arquivo enviado, mas falhou ao registrar no banco: ' + dbErr.message);
 }
 
-async function openCaseDetail(caseId) {
+async function openCaseDetail(caseId, preserveDrafts = false) {
+  const prevComment = preserveDrafts ? (document.getElementById('cdCommentText')?.value || '') : '';
+  const prevRuling = preserveDrafts ? (document.getElementById('cdJudgeRuling')?.value || '') : '';
+
   activeCaseId = caseId;
   const { data: c } = await sb.from('cases').select('*').eq('id', caseId).single();
   if (!c) return;
+  activeCaseData = c;
 
   const [{ data: atts }, { data: comments }, { data: defense }, { data: docs }] = await Promise.all([
     sb.from('case_attachments').select('*').eq('case_id', caseId).order('created_at'),
@@ -330,22 +534,22 @@ async function openCaseDetail(caseId) {
     sb.from('case_defense').select('*').eq('case_id', caseId),
     sb.from('case_documents').select('*').eq('case_id', caseId).order('created_at', { ascending: false })
   ]);
+  activeCaseDocs = docs || [];
 
-  const isMP = hasRole('admin', 'pgr', 'pge', 'corregedoria');
+  const isMP = hasRole(...MP_ROLES);
   const isProsecutor = c.prosecutor_id === currentUser.id;
   const isDefense = hasRole('advogado', 'defensoria') && !isMP && !isProsecutor;
 
   const prosecutors = allProfiles.filter(p => p.roles.includes('promotor'));
   const defenseUsers = allProfiles.filter(p => p.roles.some(r => ['advogado', 'defensoria'].includes(r)));
-  const getName = id => (allProfiles.find(p => p.id === id)?.full_name || 'Usuário');
 
   document.getElementById('cdTitle').textContent = `${c.case_number} — ${c.title}`;
   document.getElementById('caseDetailBody').innerHTML = `
     <div class="case-top">
-      <span class="status-badge status-${c.status}">${c.status}</span>
-      <span class="muted">Divisão: ${c.division} | Criado por: ${getName(c.created_by)} | Promotor: ${c.prosecutor_id ? getName(c.prosecutor_id) : 'Não designado'}</span>
+      <span class="status-badge status-${statusSlug(c.status)}">${esc(c.status)}</span>
+      <span class="muted">Divisão: ${esc(c.division)} | Criado por: ${esc(getProfileName(c.created_by))} | Promotor: ${c.prosecutor_id ? esc(getProfileName(c.prosecutor_id)) : 'Não designado'}</span>
     </div>
-    <p style="white-space:pre-wrap;margin:12px 0;">${c.description}</p>
+    <p style="white-space:pre-wrap;margin:12px 0;font-size:13.5px;">${esc(c.description)}</p>
 
     ${isMP ? `
       <div class="detail-section">
@@ -353,28 +557,34 @@ async function openCaseDetail(caseId) {
         <div class="row-2" style="margin-top:8px;">
           <div class="field">
             <label>Alterar Status</label>
-            <select id="cdStatus" onchange="updateCaseField('${c.id}', { status: this.value })">
+            <select id="cdStatus" onchange="updateCaseField('${esc(c.id)}', { status: this.value })">
               ${['Aberta','Em Análise','Denunciada','Concluída'].map(s => `<option value="${s}" ${c.status===s?'selected':''}>${s}</option>`).join('')}
             </select>
           </div>
           <div class="field">
             <label>Designar Promotor Público</label>
-            <select onchange="assignProsecutor('${c.id}', this.value)">
+            <select onchange="assignProsecutor('${esc(c.id)}', this.value)">
               <option value="">-- Selecione --</option>
-              ${prosecutors.map(p => `<option value="${p.id}" ${c.prosecutor_id===p.id?'selected':''}>${p.full_name}</option>`).join('')}
+              ${prosecutors.map(p => `<option value="${esc(p.id)}" ${c.prosecutor_id===p.id?'selected':''}>${esc(p.full_name)}</option>`).join('')}
             </select>
           </div>
         </div>
         <div class="field" style="margin-top:8px;">
           <label>Vincular Defesa (Advogado / Defensoria Pública)</label>
           <div class="actions-row">
-            <select id="cdAddDefense">
+            <select id="cdAddDefense" style="flex:1;min-width:180px;">
               <option value="">-- Selecione um advogado/defensor --</option>
-              ${defenseUsers.map(d => `<option value="${d.id}">${d.full_name} (${d.roles.join(', ')})</option>`).join('')}
+              ${defenseUsers.map(d => `<option value="${esc(d.id)}">${esc(d.full_name)} (${esc(d.roles.join(', '))})</option>`).join('')}
             </select>
-            <button class="btn-secondary" onclick="addDefenseToCase('${c.id}')">Vincular Defesa</button>
+            <button class="btn-secondary" type="button" onclick="addDefenseToCase('${esc(c.id)}')">Vincular Defesa</button>
           </div>
-          <div class="muted" style="margin-top:4px;">Defesa vinculada: ${(defense||[]).map(d => getName(d.user_id)).join(', ') || 'Nenhuma'}</div>
+          <div class="defense-chips">
+            ${(defense||[]).map(d => `
+              <span class="chip">${esc(getProfileName(d.user_id))}
+                <button type="button" title="Remover vínculo" onclick="removeDefenseFromCase('${esc(c.id)}', '${esc(d.id)}')">&times;</button>
+              </span>
+            `).join('') || '<span class="muted">Nenhuma defesa vinculada.</span>'}
+          </div>
         </div>
       </div>
     ` : ''}
@@ -384,18 +594,28 @@ async function openCaseDetail(caseId) {
       <div class="mini-list">
         ${(atts||[]).map(a => {
           const url = sb.storage.from('case-files').getPublicUrl(a.file_path).data.publicUrl;
-          return `<div class="mini-item"><a href="${url}" target="_blank">📎 ${a.file_name}</a><span class="muted">${getName(a.uploaded_by)}</span></div>`;
+          return `<div class="mini-item"><a href="${esc(url)}" target="_blank" rel="noopener">📎 ${esc(a.file_name)}</a><span class="muted">${esc(getProfileName(a.uploaded_by))}</span></div>`;
         }).join('') || '<p class="muted">Sem anexos.</p>'}
       </div>
-      <div style="margin-top:8px;">
-        <input type="file" id="cdNewFile" multiple accept=".png,.jpg,.jpeg,.pdf" onchange="uploadMoreFiles('${c.id}', this)" />
-      </div>
+      ${c.status !== 'Concluída' ? `
+        <div style="margin-top:8px;">
+          <input type="file" id="cdNewFile" multiple accept=".png,.jpg,.jpeg,.pdf" onchange="uploadMoreFiles('${esc(c.id)}', this)" />
+        </div>
+      ` : ''}
     </div>
 
     <div class="detail-section">
-      <strong>Documentos Oficiais Vinculados (${(docs||[]).length})</strong>
+      <strong>Documentos Oficiais Vinculados (${activeCaseDocs.length})</strong>
       <div class="mini-list">
-        ${(docs||[]).map(d => `<div class="mini-item"><span>📄 ${d.doc_title}</span><span class="muted">${getName(d.author_id)}</span></div>`).join('') || '<p class="muted">Nenhum documento salvo.</p>'}
+        ${activeCaseDocs.map(d => `
+          <div class="mini-item">
+            <span>📄 ${esc(d.doc_title)}</span>
+            <div class="actions-row">
+              <span class="muted">${esc(getProfileName(d.author_id))}</span>
+              <button class="btn-secondary btn-sm" type="button" onclick="openSavedDoc('${esc(d.id)}')">Visualizar / PDF</button>
+            </div>
+          </div>
+        `).join('') || '<p class="muted">Nenhum documento salvo.</p>'}
       </div>
     </div>
 
@@ -404,32 +624,78 @@ async function openCaseDetail(caseId) {
       <div>
         ${(comments||[]).map(cm => `
           <div class="comment-item">
-            <strong>${getName(cm.author_id)}</strong> <span class="muted">[${cm.comment_type.toUpperCase()}]</span>
-            <p style="margin:4px 0 0;">${cm.content}</p>
+            <strong>${esc(getProfileName(cm.author_id))}</strong> <span class="muted">[${esc(cm.comment_type.replace('_', ' ').toUpperCase())}]</span>
+            <p>${esc(cm.content)}</p>
           </div>
         `).join('') || '<p class="muted">Nenhuma movimentação registrada.</p>'}
       </div>
-      <div class="form-stack" style="margin-top:10px;">
-        <textarea id="cdCommentText" rows="2" placeholder="${isDefense ? 'Registrar manifestação / petição de defesa (Leis da Flórida)...' : 'Escrever comentário ou solicitação de diligência ao FBI...'}"></textarea>
-        <div class="actions-row">
-          ${isDefense
-            ? `<button class="btn-primary" onclick="postComment('${c.id}', 'manifestacao_defesa', '${c.created_by}')">Protocolar Manifestação da Defesa</button>`
-            : `<button class="btn-secondary" onclick="postComment('${c.id}', 'comentario', '${c.created_by}')">Enviar Comentário</button>
-               ${(isProsecutor || isMP) ? `<button class="btn-primary" onclick="postComment('${c.id}', 'diligencia', '${c.created_by}')">Solicitar Diligência ao FBI</button>` : ''}`
-          }
+      ${c.status !== 'Concluída' || isMP ? `
+        <div class="form-stack" style="margin-top:10px;">
+          <textarea id="cdCommentText" rows="2" placeholder="${isDefense ? 'Registrar manifestação / petição de defesa (Leis da Flórida)...' : 'Escrever comentário ou solicitação de diligência ao FBI...'}"></textarea>
+          <div class="actions-row">
+            ${isDefense
+              ? `<button class="btn-primary" type="button" onclick="postComment('${esc(c.id)}', 'manifestacao_defesa')">Protocolar Manifestação da Defesa</button>`
+              : `<button class="btn-secondary" type="button" onclick="postComment('${esc(c.id)}', 'comentario')">Enviar Comentário</button>
+                 ${(isProsecutor || isMP) ? `<button class="btn-primary" type="button" onclick="postComment('${esc(c.id)}', 'diligencia')">Solicitar Diligência ao FBI</button>` : ''}`
+            }
+          </div>
         </div>
-      </div>
+      ` : ''}
     </div>
 
     ${(isMP || isProsecutor) && c.status !== 'Concluída' ? `
       <div class="detail-section" style="border-color:#166534;">
         <strong>Concluir / Julgar Processo (Publicação Automática na Aba Pública)</strong>
-        <textarea id="cdJudgeRuling" rows="3" style="width:100%;margin-top:8px;" placeholder="Insira o Despacho do Juiz e a Pena Deferida..."></textarea>
-        <button class="btn-primary" style="margin-top:8px;" onclick="concludeCase('${c.id}')">Finalizar Processo e Gerar Sentença Pública</button>
+        <textarea id="cdJudgeRuling" rows="3" style="margin-top:8px;" placeholder="Insira o Despacho do Juiz e a Pena Deferida..."></textarea>
+        <button class="btn-primary" type="button" style="margin-top:8px;" onclick="concludeCase('${esc(c.id)}')">Finalizar Processo e Gerar Sentença Pública</button>
       </div>
     ` : ''}
   `;
+
+  if (preserveDrafts) {
+    const cmEl = document.getElementById('cdCommentText');
+    const ruEl = document.getElementById('cdJudgeRuling');
+    if (cmEl && prevComment) cmEl.value = prevComment;
+    if (ruEl && prevRuling) ruEl.value = prevRuling;
+  }
+
   openModal('caseDetailModal');
+}
+
+function openSavedDoc(docId) {
+  const d = activeCaseDocs.find(x => x.id === docId);
+  if (!d) return;
+  const data = d.doc_data || {};
+  const tpl = allTemplates.find(t => t.slug === d.template_slug);
+  const paper = document.getElementById('docViewPaper');
+  paper.style.setProperty('--doc-accent', tpl?.accent_color || '#1b2a4a');
+
+  document.getElementById('docViewTitle').textContent = d.doc_title;
+  paper.innerHTML = `
+    <div class="paper-header">
+      <div class="paper-org">${esc(data.org || tpl?.org_name || 'DEPARTAMENTO DE JUSTIÇA')}</div>
+      <div class="paper-unit">${esc(data.unit || tpl?.unit_name || 'AUTOS OFICIAIS')}</div>
+    </div>
+    <div class="paper-meta">
+      <div><strong>PROCESSO / ATO:</strong> ${esc(data.protocol || activeCaseData?.case_number || 'N/A')}</div>
+      <div><strong>INVESTIGADO:</strong> ${esc(data.investigated || activeCaseData?.involved_parties || 'N/A')}</div>
+      <div><strong>LOCAL / FORO:</strong> ${esc(data.target || 'Juízo Competente')}</div>
+    </div>
+    <div class="paper-title">${esc(d.doc_title)}</div>
+    <div class="paper-basis">${esc(data.basis || '')}</div>
+    <div class="paper-body">${esc(data.body || data.judge_ruling || '')}</div>
+    ${data.scope ? `<div class="paper-scope"><strong>ALÇADA &amp; OBSERVAÇÃO INSTITUCIONAL</strong><span>${esc(data.scope)}</span></div>` : ''}
+    <div class="paper-footer">
+      <div class="paper-date">DATA: ${esc(data.date || new Date(d.created_at).toLocaleDateString('pt-BR'))}</div>
+      <div class="paper-sig">
+        <div class="sig-line"></div>
+        <div class="sig-name">${esc(data.sig_name || getProfileName(d.author_id))}</div>
+        <div class="sig-role">${esc(data.sig_role || '')}</div>
+      </div>
+    </div>
+  `;
+  openModal('docViewModal');
+  updatePaperScales();
 }
 
 async function updateCaseField(caseId, fields) {
@@ -450,19 +716,56 @@ async function addDefenseToCase(caseId) {
   await sendNotification(userId, caseId, 'Inclusão em Processo (Defesa)', 'O Ministério Público vinculou você como defesa em um processo.');
 }
 
+async function removeDefenseFromCase(caseId, defenseRowId) {
+  if (!confirm('Remover este advogado/defensor do processo?')) return;
+  const { error } = await sb.from('case_defense').delete().eq('id', defenseRowId);
+  if (error) return alert('Erro ao remover vínculo: ' + error.message);
+  openCaseDetail(caseId, true);
+}
+
 async function uploadMoreFiles(caseId, input) {
   for (const f of input.files) await uploadAttachment(caseId, f);
   input.value = '';
 }
 
-async function postComment(caseId, type, fbiAuthorId) {
+async function postComment(caseId, type) {
   const content = document.getElementById('cdCommentText').value.trim();
   if (!content) return;
-  await sb.from('case_comments').insert({ case_id: caseId, author_id: currentUser.id, comment_type: type, content });
+  const { error } = await sb.from('case_comments').insert({
+    case_id: caseId,
+    author_id: currentUser.id,
+    comment_type: type,
+    content
+  });
+  if (error) return alert('Erro ao enviar: ' + error.message);
   document.getElementById('cdCommentText').value = '';
 
-  if (type === 'diligencia' || type === 'comentario') {
-    await sendNotification(fbiAuthorId, caseId, type === 'diligencia' ? 'Solicitação de Diligência' : 'Novo Comentário do MP', `${currentProfile.full_name}: ${content.slice(0, 80)}`);
+  const c = activeCaseData;
+  if (!c) return;
+  const shortMsg = `${currentProfile.full_name}: ${content.slice(0, 80)}`;
+  const recipients = new Set();
+
+  if (type === 'diligencia') {
+    recipients.add(c.created_by);
+  } else if (type === 'manifestacao_defesa') {
+    allProfiles.filter(p => p.roles.some(r => MP_ROLES.includes(r))).forEach(p => recipients.add(p.id));
+    if (c.prosecutor_id) recipients.add(c.prosecutor_id);
+  } else {
+    recipients.add(c.created_by);
+    if (c.prosecutor_id) recipients.add(c.prosecutor_id);
+    if (currentUser.id === c.created_by) {
+      allProfiles.filter(p => p.roles.some(r => MP_ROLES.includes(r))).forEach(p => recipients.add(p.id));
+    }
+  }
+
+  const label = type === 'diligencia'
+    ? 'Solicitação de Diligência'
+    : type === 'manifestacao_defesa'
+      ? 'Nova Manifestação da Defesa'
+      : 'Novo Comentário no Processo';
+
+  for (const uid of recipients) {
+    await sendNotification(uid, caseId, label, shortMsg);
   }
 }
 
@@ -470,20 +773,40 @@ async function concludeCase(caseId) {
   const ruling = document.getElementById('cdJudgeRuling').value.trim();
   if (!ruling) return alert('Insira o Despacho do Juiz / Pena Deferida antes de concluir.');
 
-  await sb.from('cases').update({
+  const { error } = await sb.from('cases').update({
     status: 'Concluída',
     judge_ruling: ruling,
     concluded_at: new Date().toISOString()
   }).eq('id', caseId);
+  if (error) return alert('Erro ao concluir processo: ' + error.message);
 
   await sb.from('case_documents').insert({
     case_id: caseId,
     template_slug: 'sentenca_final',
     author_id: currentUser.id,
     doc_title: 'Sentença Final Consolidada',
-    doc_data: { judge_ruling: ruling },
+    doc_data: {
+      judge_ruling: ruling,
+      body: ruling,
+      sig_name: currentProfile.full_name,
+      sig_role: currentProfile.roles.map(roleLabel).join(' / '),
+      date: new Date().toLocaleDateString('pt-BR')
+    },
     is_public_sentence: true
   });
+
+  // Notifica envolvidos sobre a conclusão
+  const c = activeCaseData;
+  const { data: defRows } = await sb.from('case_defense').select('user_id').eq('case_id', caseId);
+  const recipients = new Set();
+  if (c?.created_by) recipients.add(c.created_by);
+  if (c?.prosecutor_id) recipients.add(c.prosecutor_id);
+  (defRows || []).forEach(r => recipients.add(r.user_id));
+  allProfiles.filter(p => p.roles.some(r => MP_ROLES.includes(r))).forEach(p => recipients.add(p.id));
+
+  for (const uid of recipients) {
+    await sendNotification(uid, caseId, 'Processo Concluído / Julgado', `O caso ${c?.case_number || ''} foi concluído e publicado no Portal de Transparência.`);
+  }
 
   alert('Processo concluído e publicado automaticamente na Aba Pública!');
   closeModal('caseDetailModal');
@@ -502,22 +825,32 @@ async function loadTemplates() {
   allTemplates = data || [];
 
   const sel = document.getElementById('docTemplateSelect');
-  sel.innerHTML = allTemplates.map(t => `<option value="${t.slug}">${t.title}</option>`).join('');
+  sel.innerHTML = allTemplates.map(t => `<option value="${esc(t.slug)}">${esc(t.title)}</option>`).join('');
   if (allTemplates.length > 0) loadSelectedTemplate();
 
-  // Renderiza Editor de Modelos (MP / Admin)
-  if (hasRole('admin', 'pgr', 'pge', 'corregedoria')) {
+  if (hasRole(...MP_ROLES)) {
     document.getElementById('templatesAdminList').innerHTML = allTemplates.map(t => `
       <div class="card form-stack">
         <div class="case-top">
-          <strong>${t.title} (${t.slug})</strong>
-          <label><input type="checkbox" ${t.released_to_prosecutors ? 'checked' : ''} onchange="toggleTemplateRelease('${t.id}', this.checked)"> Liberado para Promotores</label>
+          <strong>${esc(t.title)} <span class="muted">(${esc(t.slug)})</span></strong>
+          <label style="display:flex;align-items:center;gap:6px;white-space:nowrap;">
+            <input type="checkbox" style="width:auto;" ${t.released_to_prosecutors ? 'checked' : ''} onchange="toggleTemplateRelease('${esc(t.id)}', this.checked)">
+            Liberado para Promotores
+          </label>
         </div>
-        <textarea id="tpl_body_${t.id}" rows="6">${t.body_template}</textarea>
-        <div><button class="btn-primary" onclick="saveTemplateBase('${t.id}')">Salvar Texto-Base</button></div>
+        <textarea id="tpl_body_${esc(t.id)}" rows="6">${esc(t.body_template)}</textarea>
+        <div><button class="btn-primary" type="button" onclick="saveTemplateBase('${esc(t.id)}')">Salvar Texto-Base</button></div>
       </div>
     `).join('');
   }
+}
+
+function defaultRoleTitleForTemplate(tpl) {
+  if (tpl.category === 'pgr' && hasRole('pgr')) return 'Procuradora-Geral da República';
+  if (tpl.category === 'pge' && hasRole('pge')) return 'Procuradora-Geral do Estado';
+  if (tpl.category === 'corregedoria' && hasRole('corregedoria')) return 'Corregedora-Geral / Corregedoria';
+  if (tpl.category === 'denuncia_fl' && hasRole('promotor', ...MP_ROLES)) return 'Promotor(a) de Justiça';
+  return currentProfile?.roles.map(roleLabel).join(' / ') || '';
 }
 
 function loadSelectedTemplate() {
@@ -536,8 +869,17 @@ function loadSelectedTemplate() {
   document.getElementById('fBody').value = t.body_template || '';
   document.getElementById('fScope').value = t.scope_default || '';
   document.getElementById('fSigName').value = currentProfile?.full_name || '';
-  document.getElementById('fSigRole').value = currentProfile?.roles.join(' / ').toUpperCase() || '';
+  document.getElementById('fSigRole').value = defaultRoleTitleForTemplate(t);
   document.getElementById('fDate').value = new Date().toLocaleDateString('pt-BR');
+  renderDocPreview();
+}
+
+function onSelectDocCase() {
+  const caseId = document.getElementById('docCaseSelect').value;
+  const c = allCases.find(x => x.id === caseId);
+  if (!c) return;
+  document.getElementById('fProtocol').value = c.case_number;
+  document.getElementById('fInvestigated').value = c.involved_parties || '';
   renderDocPreview();
 }
 
@@ -552,28 +894,67 @@ function renderDocPreview() {
   document.getElementById('pSigName').textContent = document.getElementById('fSigName').value;
   document.getElementById('pSigRole').textContent = document.getElementById('fSigRole').value;
   document.getElementById('pDate').textContent = document.getElementById('fDate').value;
+  updatePaperScales();
 }
 
 function saveDocDraft() {
-  localStorage.setItem('rpg_doc_draft', JSON.stringify({
+  const slug = document.getElementById('docTemplateSelect').value || 'default';
+  const payload = {
+    protocol: document.getElementById('fProtocol').value,
+    investigated: document.getElementById('fInvestigated').value,
+    target: document.getElementById('fTarget').value,
+    basis: document.getElementById('fBasis').value,
     title: document.getElementById('fTitle').value,
-    body: document.getElementById('fBody').value
-  }));
-  alert('Rascunho salvo localmente no navegador.');
+    body: document.getElementById('fBody').value,
+    scope: document.getElementById('fScope').value,
+    sigName: document.getElementById('fSigName').value,
+    sigRole: document.getElementById('fSigRole').value,
+    date: document.getElementById('fDate').value
+  };
+  localStorage.setItem(`rpg_doc_draft_${slug}`, JSON.stringify(payload));
+  alert('Rascunho salvo localmente para este modelo.');
+}
+
+function loadDocDraft() {
+  const slug = document.getElementById('docTemplateSelect').value || 'default';
+  const raw = localStorage.getItem(`rpg_doc_draft_${slug}`);
+  if (!raw) return alert('Nenhum rascunho salvo para este modelo.');
+  const d = JSON.parse(raw);
+  document.getElementById('fProtocol').value = d.protocol || '';
+  document.getElementById('fInvestigated').value = d.investigated || '';
+  document.getElementById('fTarget').value = d.target || '';
+  document.getElementById('fBasis').value = d.basis || '';
+  document.getElementById('fTitle').value = d.title || '';
+  document.getElementById('fBody').value = d.body || '';
+  document.getElementById('fScope').value = d.scope || '';
+  document.getElementById('fSigName').value = d.sigName || '';
+  document.getElementById('fSigRole').value = d.sigRole || '';
+  document.getElementById('fDate').value = d.date || '';
+  renderDocPreview();
 }
 
 async function saveDocToSystem() {
   const caseId = document.getElementById('docCaseSelect').value;
   if (!caseId) return alert('Selecione um processo para vincular o documento.');
+  const slug = document.getElementById('docTemplateSelect').value;
+  const tpl = allTemplates.find(x => x.slug === slug);
   const { error } = await sb.from('case_documents').insert({
     case_id: caseId,
-    template_slug: document.getElementById('docTemplateSelect').value,
+    template_slug: slug,
     author_id: currentUser.id,
     doc_title: document.getElementById('fTitle').value,
     doc_data: {
+      org: tpl?.org_name || 'DEPARTAMENTO DE JUSTIÇA',
+      unit: tpl?.unit_name || '',
       protocol: document.getElementById('fProtocol').value,
       investigated: document.getElementById('fInvestigated').value,
-      body: document.getElementById('fBody').value
+      target: document.getElementById('fTarget').value,
+      basis: document.getElementById('fBasis').value,
+      body: document.getElementById('fBody').value,
+      scope: document.getElementById('fScope').value,
+      sig_name: document.getElementById('fSigName').value,
+      sig_role: document.getElementById('fSigRole').value,
+      date: document.getElementById('fDate').value
     }
   });
   if (error) return alert('Erro ao salvar documento: ' + error.message);
@@ -590,9 +971,28 @@ async function saveTemplateBase(id) {
   alert('Modelo atualizado!');
 }
 
+// Clona fora da tela sem transform para exportar sempre em A4 nítido mesmo no celular
+async function capturePaperCanvas(elementId) {
+  const src = document.getElementById(elementId);
+  const clone = src.cloneNode(true);
+  clone.style.transform = 'none';
+  clone.style.position = 'fixed';
+  clone.style.left = '-10000px';
+  clone.style.top = '0';
+  clone.style.width = '794px';
+  clone.style.minHeight = '1123px';
+  clone.style.margin = '0';
+  clone.style.boxShadow = 'none';
+  document.body.appendChild(clone);
+  try {
+    return await html2canvas(clone, { scale: 2, backgroundColor: '#fdfcfa', useCORS: true, width: 794 });
+  } finally {
+    document.body.removeChild(clone);
+  }
+}
+
 async function exportPaperJPG(elementId) {
-  const el = document.getElementById(elementId);
-  const canvas = await html2canvas(el, { scale: 2, backgroundColor: '#fdfcfa', useCORS: true });
+  const canvas = await capturePaperCanvas(elementId);
   const link = document.createElement('a');
   link.download = `documento_${Date.now()}.jpg`;
   link.href = canvas.toDataURL('image/jpeg', 0.95);
@@ -601,8 +1001,7 @@ async function exportPaperJPG(elementId) {
 
 async function exportPaperPDF(elementId) {
   const { jsPDF } = window.jspdf;
-  const el = document.getElementById(elementId);
-  const canvas = await html2canvas(el, { scale: 2, backgroundColor: '#fdfcfa', useCORS: true });
+  const canvas = await capturePaperCanvas(elementId);
   const imgData = canvas.toDataURL('image/jpeg', 0.95);
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageW = 210, pageH = 297;
@@ -627,19 +1026,19 @@ async function loadAdminPanel() {
   document.getElementById('whitelistTable').innerHTML = (wl || []).map(w => `
     <div class="mini-item">
       <div>
-        <strong>${w.full_name}</strong> (${w.badge_number})<br/>
-        <span class="muted">Cargos: ${w.allowed_roles.join(', ')} · ${w.is_used ? '✅ Usado' : '⏳ Disponível'}</span>
+        <strong>${esc(w.full_name)}</strong> (${esc(w.badge_number)})<br/>
+        <span class="muted">Cargos: ${esc(w.allowed_roles.join(', '))} · ${w.is_used ? '✅ Usado' : '⏳ Disponível'}</span>
       </div>
-      <button class="btn-danger" onclick="removeWhitelist('${w.id}')">Remover</button>
+      <button class="btn-danger btn-sm" type="button" onclick="removeWhitelist('${esc(w.id)}')">Remover</button>
     </div>
-  `).join('');
+  `).join('') || '<p class="muted">Nenhum registro na whitelist.</p>';
 
   document.getElementById('usersTable').innerHTML = allProfiles.map(u => `
     <div class="mini-item" style="flex-direction:column;align-items:stretch;">
-      <div><strong>${u.full_name}</strong> (${u.badge_number})</div>
+      <div><strong>${esc(u.full_name)}</strong> (${esc(u.badge_number)})</div>
       <div class="actions-row">
-        <input type="text" id="roles_${u.id}" value="${u.roles.join(', ')}" style="flex:1;" />
-        <button class="btn-primary" onclick="updateUserRoles('${u.id}')">Salvar Cargos</button>
+        <input type="text" id="roles_${esc(u.id)}" value="${esc(u.roles.join(', '))}" style="flex:1;min-width:160px;" />
+        <button class="btn-primary btn-sm" type="button" onclick="updateUserRoles('${esc(u.id)}')">Salvar Cargos</button>
       </div>
     </div>
   `).join('');
@@ -675,34 +1074,51 @@ async function updateUserRoles(userId) {
 }
 
 // ============================================================================
-// NOTIFICAÇÕES E UTILITÁRIOS DE UI
+// NOTIFICAÇÕES CENTRALIZADAS E UTILITÁRIOS DE UI
 // ============================================================================
 async function sendNotification(userId, caseId, title, message) {
-  if (!userId || userId === currentUser.id) return;
+  if (!userId || userId === currentUser?.id) return;
   await sb.from('notifications').insert({ user_id: userId, case_id: caseId, title, message });
 }
 
 async function loadNotifications() {
   const { data } = await sb.from('notifications')
     .select('*').eq('user_id', currentUser.id)
-    .order('created_at', { ascending: false }).limit(25);
+    .order('created_at', { ascending: false }).limit(30);
 
-  const unread = (data || []).filter(n => !n.is_read).length;
+  const items = data || [];
+  const unread = items.filter(n => !n.is_read).length;
   const countEl = document.getElementById('notifCount');
   countEl.textContent = unread;
   countEl.classList.toggle('hidden', unread === 0);
 
-  document.getElementById('notifList').innerHTML = (data || []).map(n => `
-    <div class="notif-item ${n.is_read ? '' : 'unread'}" onclick="openNotif('${n.id}', '${n.case_id || ''}')">
-      <div>${n.title}</div>
-      <div class="muted">${n.message}</div>
+  document.getElementById('notifTotalLabel').textContent = unread > 0 ? `(${unread} não lida${unread > 1 ? 's' : ''})` : '(tudo em dia)';
+  document.getElementById('notifList').innerHTML = items.map(n => `
+    <div class="notif-item ${n.is_read ? '' : 'unread'}" onclick="openNotif('${esc(n.id)}', '${esc(n.case_id || '')}')">
+      <strong>${esc(n.title)}</strong>
+      <div>${esc(n.message)}</div>
+      <span class="notif-time">${esc(new Date(n.created_at).toLocaleString('pt-BR'))}</span>
     </div>
-  `).join('') || '<p class="muted" style="padding:12px;">Sem notificações.</p>';
+  `).join('') || '<div class="notif-empty">Nenhuma notificação por enquanto.</div>';
+}
+
+function openNotifModal() {
+  document.getElementById('notifOverlay').classList.remove('hidden');
+  syncBodyScrollLock();
+}
+
+function closeNotifModal() {
+  document.getElementById('notifOverlay').classList.add('hidden');
+  syncBodyScrollLock();
+}
+
+function onNotifOverlayClick(e) {
+  if (e.target.id === 'notifOverlay') closeNotifModal();
 }
 
 async function openNotif(id, caseId) {
   await sb.from('notifications').update({ is_read: true }).eq('id', id);
-  document.getElementById('notifDropdown').classList.add('hidden');
+  closeNotifModal();
   if (caseId) openCaseDetail(caseId);
 }
 
@@ -710,10 +1126,6 @@ async function markAllRead() {
   await sb.from('notifications').update({ is_read: true }).eq('user_id', currentUser.id);
   loadNotifications();
 }
-
-document.getElementById('btnNotif').onclick = () => {
-  document.getElementById('notifDropdown').classList.toggle('hidden');
-};
 
 function setupTabs() {
   document.querySelectorAll('#mainNav .tab-btn').forEach(btn => {
@@ -725,6 +1137,7 @@ function switchTab(tab) {
   document.querySelectorAll('#mainNav .tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
   document.getElementById(`tab-${tab}`).classList.remove('hidden');
+  if (tab === 'docs') updatePaperScales();
 }
 
 function toggleAuthMode(mode) {
@@ -734,5 +1147,16 @@ function toggleAuthMode(mode) {
   document.getElementById('btnShowRegister').classList.toggle('active', mode === 'register');
 }
 
-function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
-function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
+function openModal(id) {
+  document.getElementById(id).classList.remove('hidden');
+  syncBodyScrollLock();
+}
+
+function closeModal(id) {
+  document.getElementById(id).classList.add('hidden');
+  syncBodyScrollLock();
+}
+
+function onModalBackdropClick(e, id) {
+  if (e.target.id === id) closeModal(id);
+}
