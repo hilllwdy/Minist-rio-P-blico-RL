@@ -37,6 +37,17 @@ let allAuditLogs = [];
 let activeCaseId = null;
 let activeCaseData = null;
 let activeCaseDocs = [];
+let activeCaseAttachments = [];
+let activeImageItems = [];
+let activeLightboxIndex = 0;
+
+// Fila acumulativa e ilimitada de anexos da Nova Investigação
+let pendingCaseFiles = [];
+let pendingFileSeq = 0;
+let isUploadingInDetail = false;
+let detailUploadText = '';
+let detailUploadPercent = 0;
+
 let previewWidth = 390;
 let previewHeight = 844;
 
@@ -73,11 +84,29 @@ function hasRole(...roles) {
   return roles.some(r => currentProfile.roles.includes(r));
 }
 
+function isImageAttachment(fileName, fileType = '') {
+  const mime = String(fileType || '').toLowerCase();
+  if (mime.startsWith('image/png') || mime.startsWith('image/jpeg')) return true;
+  return /\.(png|jpe?g)$/i.test(String(fileName || ''));
+}
+
+function isSupportedUpload(file) {
+  const mime = String(file?.type || '').toLowerCase();
+  if (mime === 'image/png' || mime === 'image/jpeg' || mime === 'application/pdf') return true;
+  return /\.(png|jpe?g|pdf)$/i.test(String(file?.name || ''));
+}
+
+function formatFileSize(bytes) {
+  const size = Number(bytes || 0);
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 function isPdfTemplate(tpl) {
   return Boolean(tpl && (tpl.slug === 'apresentacao_denuncia' || tpl.category === 'denuncia_fl'));
 }
 
-// Escapa o HTML antes de destacar cabeçalhos "SEÇÃO I/II/III" no layout de Denúncia
 function formatPdfBodyHtml(rawText) {
   return esc(rawText)
     .split('\n')
@@ -126,6 +155,7 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   initRoleSelects();
   setupTabs();
+  setupNewCaseDropzone();
   updatePaperScales();
   window.addEventListener('resize', () => {
     updatePaperScales();
@@ -133,7 +163,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       applyPreviewDimensions(previewWidth, previewHeight);
     }
   });
-  document.addEventListener('keydown', handleEscapeKey);
+  document.addEventListener('keydown', handleKeyShortcuts);
 
   await loadPublicCases();
 
@@ -153,7 +183,14 @@ window.addEventListener('DOMContentLoaded', async () => {
   setupRealtime();
 });
 
-function handleEscapeKey(e) {
+function handleKeyShortcuts(e) {
+  const lightboxOpen = !document.getElementById('imageLightboxModal').classList.contains('hidden');
+  if (lightboxOpen) {
+    if (e.key === 'ArrowLeft') return stepLightbox(-1);
+    if (e.key === 'ArrowRight') return stepLightbox(1);
+    if (e.key === 'Escape') return closeModal('imageLightboxModal');
+  }
+
   if (e.key !== 'Escape') return;
   if (!document.getElementById('notifOverlay').classList.contains('hidden')) return closeNotifModal();
   if (!document.getElementById('mobilePreviewOverlay').classList.contains('hidden')) return closeMobilePreview();
@@ -205,6 +242,7 @@ function onUserLoggedOut() {
   currentProfile = null;
   activeCaseId = null;
   activeCaseData = null;
+  activeCaseAttachments = [];
   allAuditLogs = [];
   document.getElementById('btnOpenAuth').classList.remove('hidden');
   document.getElementById('btnLogout').classList.add('hidden');
@@ -344,9 +382,7 @@ function openMobilePreview() {
 
   const url = new URL(window.location.href);
   url.searchParams.set('preview', '1');
-  if (iframe.src !== url.toString()) {
-    iframe.src = url.toString();
-  }
+  if (iframe.src !== url.toString()) iframe.src = url.toString();
   applyPreviewDimensions(previewWidth, previewHeight);
 }
 
@@ -406,6 +442,127 @@ function applyPreviewDimensions(w, h) {
     const fitScale = Math.min(1, availW / outerW, availH / outerH);
     wrap.style.transform = `scale(${fitScale.toFixed(3)})`;
   });
+}
+
+// ============================================================================
+// FILA ACUMULATIVA DE ANEXOS NA NOVA INVESTIGAÇÃO (SEM LIMITE DE QUANTIDADE)
+// ============================================================================
+function setupNewCaseDropzone() {
+  const dz = document.getElementById('cFilesDropzone');
+  if (!dz) return;
+  ['dragenter', 'dragover'].forEach(evt => {
+    dz.addEventListener(evt, e => {
+      e.preventDefault();
+      e.stopPropagation();
+      dz.classList.add('dragover');
+    });
+  });
+  ['dragleave', 'drop'].forEach(evt => {
+    dz.addEventListener(evt, e => {
+      e.preventDefault();
+      e.stopPropagation();
+      dz.classList.remove('dragover');
+    });
+  });
+  dz.addEventListener('drop', e => {
+    if (e.dataTransfer?.files?.length) {
+      appendPendingCaseFiles(e.dataTransfer.files);
+    }
+  });
+}
+
+function handleNewCaseFilesSelected(input) {
+  if (input.files && input.files.length > 0) {
+    appendPendingCaseFiles(input.files);
+  }
+  // Limpa o input para permitir adicionar novos lotes sem sobrescrever os anteriores
+  input.value = '';
+}
+
+function appendPendingCaseFiles(fileList) {
+  const rejected = [];
+  for (const file of Array.from(fileList)) {
+    if (!isSupportedUpload(file)) {
+      rejected.push(file.name);
+      continue;
+    }
+    const isImage = isImageAttachment(file.name, file.type);
+    const previewUrl = isImage ? URL.createObjectURL(file) : null;
+    pendingFileSeq += 1;
+    pendingCaseFiles.push({
+      id: `pf_${pendingFileSeq}`,
+      file,
+      isImage,
+      previewUrl
+    });
+  }
+
+  if (rejected.length > 0) {
+    alert(`Formato não suportado (use .png, .jpg, .jpeg ou .pdf):\n- ${rejected.join('\n- ')}`);
+  }
+  renderPendingCaseFiles();
+}
+
+function movePendingFile(id, direction) {
+  const idx = pendingCaseFiles.findIndex(item => item.id === id);
+  const target = idx + direction;
+  if (idx < 0 || target < 0 || target >= pendingCaseFiles.length) return;
+  const temp = pendingCaseFiles[idx];
+  pendingCaseFiles[idx] = pendingCaseFiles[target];
+  pendingCaseFiles[target] = temp;
+  renderPendingCaseFiles();
+}
+
+function removePendingFile(id) {
+  const idx = pendingCaseFiles.findIndex(item => item.id === id);
+  if (idx < 0) return;
+  const [removed] = pendingCaseFiles.splice(idx, 1);
+  if (removed.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+  renderPendingCaseFiles();
+}
+
+function clearPendingCaseFiles() {
+  pendingCaseFiles.forEach(item => {
+    if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+  });
+  pendingCaseFiles = [];
+  renderPendingCaseFiles();
+}
+
+function renderPendingCaseFiles() {
+  const header = document.getElementById('pendingFilesHeader');
+  const countEl = document.getElementById('pendingFilesCount');
+  const list = document.getElementById('pendingFilesList');
+  if (!header || !countEl || !list) return;
+
+  if (pendingCaseFiles.length === 0) {
+    header.classList.add('hidden');
+    list.innerHTML = '';
+    return;
+  }
+
+  header.classList.remove('hidden');
+  const total = pendingCaseFiles.length;
+  countEl.textContent = `Ordem de anexação (${total} ${total === 1 ? 'arquivo' : 'arquivos'})`;
+
+  list.innerHTML = pendingCaseFiles.map((item, idx) => `
+    <div class="pending-file-item">
+      <span class="file-order-badge">#${idx + 1}</span>
+      ${item.isImage
+        ? `<img class="file-thumb" src="${esc(item.previewUrl)}" alt="${esc(item.file.name)}" />`
+        : `<div class="file-pdf-icon">PDF</div>`
+      }
+      <div class="file-meta">
+        <span class="file-name" title="${esc(item.file.name)}">${esc(item.file.name)}</span>
+        <span class="file-sub">${esc(formatFileSize(item.file.size))}</span>
+      </div>
+      <div class="file-actions">
+        <button type="button" class="btn-secondary btn-order" title="Mover para cima" ${idx === 0 ? 'disabled' : ''} onclick="movePendingFile('${esc(item.id)}', -1)">↑</button>
+        <button type="button" class="btn-secondary btn-order" title="Mover para baixo" ${idx === total - 1 ? 'disabled' : ''} onclick="movePendingFile('${esc(item.id)}', 1)">↓</button>
+        <button type="button" class="btn-danger btn-order" title="Remover da fila" onclick="removePendingFile('${esc(item.id)}')">&times;</button>
+      </div>
+    </div>
+  `).join('');
 }
 
 // ============================================================================
@@ -521,46 +678,96 @@ function renderCases() {
 
 async function createCase(e) {
   e.preventDefault();
-  const payload = {
-    case_number: document.getElementById('cNumber').value.trim(),
-    division: document.getElementById('cDivision').value,
-    title: document.getElementById('cTitle').value.trim(),
-    involved_parties: document.getElementById('cInvolved').value.trim(),
-    incident_date: document.getElementById('cDate').value || null,
-    description: document.getElementById('cDesc').value.trim(),
-    created_by: currentUser.id
-  };
+  const btn = document.getElementById('btnSubmitNewCase');
+  const statusBox = document.getElementById('newCaseUploadStatus');
+  const statusText = document.getElementById('newCaseUploadText');
+  const statusFill = document.getElementById('newCaseUploadFill');
 
-  const { data: created, error } = await sb.from('cases').insert(payload).select().single();
-  if (error) return alert('Erro ao criar investigação: ' + error.message);
+  btn.disabled = true;
+  btn.textContent = 'Registrando...';
 
-  const files = document.getElementById('cFiles').files;
-  for (const file of files) {
-    await uploadAttachment(created.id, file);
+  try {
+    const { data: { session } } = await sb.auth.getSession();
+    if (!session?.user) {
+      alert('Sua sessão expirou. Faça login novamente antes de criar a investigação.');
+      return;
+    }
+
+    const payload = {
+      case_number: document.getElementById('cNumber').value.trim(),
+      division: document.getElementById('cDivision').value,
+      title: document.getElementById('cTitle').value.trim(),
+      involved_parties: document.getElementById('cInvolved').value.trim(),
+      incident_date: document.getElementById('cDate').value || null,
+      description: document.getElementById('cDesc').value.trim(),
+      created_by: session.user.id
+    };
+
+    const { data: created, error } = await sb.from('cases').insert(payload).select().single();
+    if (error) {
+      alert('Erro ao criar investigação: ' + error.message);
+      return;
+    }
+
+    const queue = [...pendingCaseFiles];
+    const failedFiles = [];
+    if (queue.length > 0) {
+      statusBox.classList.remove('hidden');
+      for (let i = 0; i < queue.length; i++) {
+        const item = queue[i];
+        statusText.textContent = `Enviando anexo ${i + 1} de ${queue.length}: ${item.file.name}`;
+        statusFill.style.width = `${Math.round((i / queue.length) * 100)}%`;
+        const res = await uploadAttachment(created.id, item.file, i + 1);
+        if (!res.ok) failedFiles.push(`${item.file.name} (${res.error})`);
+      }
+      statusFill.style.width = '100%';
+      statusText.textContent = 'Envio de anexos finalizado.';
+    }
+
+    const mpUsers = allProfiles.filter(p => p.roles.some(r => MP_ROLES.includes(r)));
+    for (const u of mpUsers) {
+      await sendNotification(u.id, created.id, 'Nova Investigação Enviada', `${currentProfile.full_name} enviou o caso ${created.case_number}.`);
+    }
+
+    clearPendingCaseFiles();
+    document.getElementById('newCaseForm').reset();
+    statusBox.classList.add('hidden');
+    statusFill.style.width = '0%';
+    closeModal('newCaseModal');
+
+    if (failedFiles.length > 0) {
+      alert(`Investigação ${created.case_number} criada, mas alguns anexos falharam:\n- ${failedFiles.join('\n- ')}`);
+    }
+    await loadCases();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Registrar e Enviar ao MP';
   }
-
-  const mpUsers = allProfiles.filter(p => p.roles.some(r => MP_ROLES.includes(r)));
-  for (const u of mpUsers) {
-    await sendNotification(u.id, created.id, 'Nova Investigação Enviada', `${currentProfile.full_name} enviou o caso ${created.case_number}.`);
-  }
-
-  document.getElementById('newCaseForm').reset();
-  closeModal('newCaseModal');
 }
 
-async function uploadAttachment(caseId, file) {
-  const path = `${caseId}/${Date.now()}_${file.name.replace(/[^\w.-]/g, '_')}`;
+async function uploadAttachment(caseId, file, sortOrder) {
+  const safeName = file.name.replace(/[^\w.-]/g, '_');
+  const path = `${caseId}/${String(sortOrder).padStart(4, '0')}_${Date.now()}_${safeName}`;
   const { error: upErr } = await sb.storage.from('case-files').upload(path, file);
-  if (upErr) return alert('Erro no upload: ' + upErr.message);
+  if (upErr) return { ok: false, error: upErr.message };
 
   const { error: dbErr } = await sb.from('case_attachments').insert({
     case_id: caseId,
     uploaded_by: currentUser.id,
     file_name: file.name,
     file_path: path,
-    file_type: file.type || 'application/octet-stream'
+    file_type: file.type || 'application/octet-stream',
+    sort_order: sortOrder
   });
-  if (dbErr) alert('Arquivo enviado, mas falhou ao registrar no banco: ' + dbErr.message);
+  if (dbErr) {
+    return {
+      ok: false,
+      error: dbErr.message.includes('sort_order')
+        ? 'Execute o SQL atualizado no Supabase para criar a coluna sort_order.'
+        : dbErr.message
+    };
+  }
+  return { ok: true };
 }
 
 async function openCaseDetail(caseId, preserveDrafts = false) {
@@ -573,16 +780,16 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
   activeCaseData = c;
 
   const [{ data: atts }, { data: comments }, { data: defense }, { data: docs }] = await Promise.all([
-    sb.from('case_attachments').select('*').eq('case_id', caseId).order('created_at'),
+    sb.from('case_attachments').select('*').eq('case_id', caseId).order('sort_order', { ascending: true }).order('created_at', { ascending: true }),
     sb.from('case_comments').select('*').eq('case_id', caseId).order('created_at'),
     sb.from('case_defense').select('*').eq('case_id', caseId),
     sb.from('case_documents').select('*').eq('case_id', caseId).order('created_at', { ascending: false })
   ]);
   activeCaseDocs = docs || [];
+  activeCaseAttachments = atts || [];
 
-  // Gera URLs assinadas (expiram em 1 hora) porque o bucket case-files agora é privado
   const signedMap = {};
-  const attPaths = (atts || []).map(a => a.file_path);
+  const attPaths = activeCaseAttachments.map(a => a.file_path);
   if (attPaths.length > 0) {
     const { data: signedList } = await sb.storage.from('case-files').createSignedUrls(attPaths, 3600);
     (signedList || []).forEach(item => {
@@ -590,10 +797,16 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
     });
   }
 
+  // Monta lista ordenada apenas com imagens para o visualizador ampliado (lightbox)
+  activeImageItems = activeCaseAttachments
+    .map((a, idx) => ({ ...a, orderNum: idx + 1, signedUrl: signedMap[a.file_path] || '' }))
+    .filter(a => a.signedUrl && isImageAttachment(a.file_name, a.file_type));
+
   const isMP = hasRole(...MP_ROLES);
   const isAdmin = hasRole('admin');
   const isProsecutor = c.prosecutor_id === currentUser.id;
   const isDefense = hasRole('advogado', 'defensoria') && !isMP && !isProsecutor;
+  const canReorder = isMP || (c.status !== 'Concluída' && (c.created_by === currentUser.id || isProsecutor));
 
   const prosecutors = allProfiles.filter(p => p.roles.includes('promotor'));
   const defenseUsers = allProfiles.filter(p => p.roles.some(r => ['advogado', 'defensoria'].includes(r)));
@@ -645,18 +858,32 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
     ` : ''}
 
     <div class="detail-section">
-      <strong>Anexos dos Autos (${(atts||[]).length})</strong>
+      <strong>Anexos dos Autos em Ordem de Anexação (${activeCaseAttachments.length})</strong>
       <div class="mini-list">
-        ${(atts||[]).map(a => {
+        ${activeCaseAttachments.map((a, idx) => {
           const url = signedMap[a.file_path];
+          const isImg = isImageAttachment(a.file_name, a.file_type);
+          const total = activeCaseAttachments.length;
           return `
-            <div class="mini-item">
-              ${url
-                ? `<a href="${esc(url)}" target="_blank" rel="noopener">📎 ${esc(a.file_name)}</a>`
-                : `<span>📎 ${esc(a.file_name)} <span class="muted">(link indisponível)</span></span>`
+            <div class="att-row">
+              <span class="file-order-badge">#${idx + 1}</span>
+              ${isImg && url
+                ? `<button type="button" class="file-thumb-btn" title="Ampliar imagem" onclick="openImageLightboxById('${esc(a.id)}')"><img class="file-thumb" src="${esc(url)}" alt="${esc(a.file_name)}" /></button>`
+                : `<div class="file-pdf-icon">${isImg ? 'IMG' : 'PDF'}</div>`
               }
-              <div class="actions-row">
-                <span class="muted">${esc(getProfileName(a.uploaded_by))}</span>
+              <div class="file-meta">
+                ${url
+                  ? `<a class="file-name file-name-link" href="${esc(url)}" target="_blank" rel="noopener" title="${esc(a.file_name)}">${esc(a.file_name)}</a>`
+                  : `<span class="file-name">${esc(a.file_name)} <span class="muted">(link indisponível)</span></span>`
+                }
+                <span class="file-sub">Enviado por ${esc(getProfileName(a.uploaded_by))} · ${esc(new Date(a.created_at).toLocaleString('pt-BR'))}</span>
+              </div>
+              <div class="file-actions">
+                ${isImg && url ? `<button class="btn-secondary btn-sm" type="button" onclick="openImageLightboxById('${esc(a.id)}')">Ver</button>` : ''}
+                ${canReorder ? `
+                  <button class="btn-secondary btn-order" type="button" title="Subir na ordem" ${idx === 0 ? 'disabled' : ''} onclick="moveAttachment('${esc(c.id)}', '${esc(a.id)}', -1)">↑</button>
+                  <button class="btn-secondary btn-order" type="button" title="Descer na ordem" ${idx === total - 1 ? 'disabled' : ''} onclick="moveAttachment('${esc(c.id)}', '${esc(a.id)}', 1)">↓</button>
+                ` : ''}
                 ${isAdmin ? `<button class="btn-danger btn-sm" type="button" onclick="deleteAttachment('${esc(c.id)}', '${esc(a.id)}', '${esc(a.file_path)}')">Excluir</button>` : ''}
               </div>
             </div>
@@ -664,8 +891,17 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
         }).join('') || '<p class="muted">Sem anexos.</p>'}
       </div>
       ${c.status !== 'Concluída' || isMP ? `
-        <div style="margin-top:8px;">
-          <input type="file" id="cdNewFile" multiple accept=".png,.jpg,.jpeg,.pdf" onchange="uploadMoreFiles('${esc(c.id)}', this)" />
+        <div style="margin-top:10px;">
+          <label class="file-dropzone file-dropzone-compact" for="cdNewFile">
+            <span class="dropzone-title">+ Adicionar mais arquivos / imagens (PNG, JPG, PDF — sem limite)</span>
+          </label>
+          <input class="sr-only-input" type="file" id="cdNewFile" multiple accept="image/png,image/jpeg,application/pdf,.png,.jpg,.jpeg,.pdf" onchange="uploadMoreFiles('${esc(c.id)}', this)" />
+          <div id="cdUploadStatus" class="upload-status ${isUploadingInDetail ? '' : 'hidden'}">
+            <span>${esc(detailUploadText)}</span>
+            <div class="upload-progress-track">
+              <div class="upload-progress-fill" style="width:${detailUploadPercent}%;"></div>
+            </div>
+          </div>
         </div>
       ` : ''}
     </div>
@@ -726,6 +962,60 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
   }
 
   openModal('caseDetailModal');
+}
+
+function openImageLightboxById(attId) {
+  const idx = activeImageItems.findIndex(item => item.id === attId);
+  if (idx < 0) return;
+  activeLightboxIndex = idx;
+  renderLightbox();
+  openModal('imageLightboxModal');
+}
+
+function stepLightbox(delta) {
+  if (activeImageItems.length === 0) return;
+  activeLightboxIndex = (activeLightboxIndex + delta + activeImageItems.length) % activeImageItems.length;
+  renderLightbox();
+}
+
+function renderLightbox() {
+  const item = activeImageItems[activeLightboxIndex];
+  if (!item) return;
+  document.getElementById('lightboxTitle').textContent = `#${item.orderNum} — ${item.file_name}`;
+  document.getElementById('lightboxImg').src = item.signedUrl;
+  document.getElementById('lightboxImg').alt = item.file_name;
+  document.getElementById('lightboxDownload').href = item.signedUrl;
+  document.getElementById('lightboxCounter').textContent =
+    `Imagem ${activeLightboxIndex + 1} de ${activeImageItems.length} (anexo #${item.orderNum})`;
+  const multi = activeImageItems.length > 1;
+  document.getElementById('btnLightboxPrev').disabled = !multi;
+  document.getElementById('btnLightboxNext').disabled = !multi;
+}
+
+async function moveAttachment(caseId, attId, direction) {
+  const ordered = [...activeCaseAttachments];
+  const idx = ordered.findIndex(a => a.id === attId);
+  const targetIdx = idx + direction;
+  if (idx < 0 || targetIdx < 0 || targetIdx >= ordered.length) return;
+
+  const temp = ordered[idx];
+  ordered[idx] = ordered[targetIdx];
+  ordered[targetIdx] = temp;
+
+  for (let i = 0; i < ordered.length; i++) {
+    const nextOrder = i + 1;
+    if (ordered[i].sort_order !== nextOrder) {
+      const { error } = await sb.from('case_attachments')
+        .update({ sort_order: nextOrder })
+        .eq('id', ordered[i].id);
+      if (error) {
+        alert('Erro ao reordenar anexo: ' + error.message);
+        return;
+      }
+      ordered[i].sort_order = nextOrder;
+    }
+  }
+  await openCaseDetail(caseId, true);
 }
 
 async function deleteAttachment(caseId, attId, filePath) {
@@ -814,8 +1104,49 @@ async function removeDefenseFromCase(caseId, defenseRowId) {
 }
 
 async function uploadMoreFiles(caseId, input) {
-  for (const f of input.files) await uploadAttachment(caseId, f);
+  const files = Array.from(input.files || []);
   input.value = '';
+  if (files.length === 0) return;
+
+  const valid = [];
+  const rejected = [];
+  for (const f of files) {
+    if (isSupportedUpload(f)) valid.push(f);
+    else rejected.push(f.name);
+  }
+  if (rejected.length > 0) {
+    alert(`Formato não suportado (use .png, .jpg, .jpeg ou .pdf):\n- ${rejected.join('\n- ')}`);
+  }
+  if (valid.length === 0) return;
+
+  const maxOrder = activeCaseAttachments.reduce((max, a) => Math.max(max, Number(a.sort_order || 0)), 0);
+  const startOrder = Math.max(maxOrder, activeCaseAttachments.length) + 1;
+
+  isUploadingInDetail = true;
+  const failed = [];
+  try {
+    for (let i = 0; i < valid.length; i++) {
+      detailUploadText = `Enviando anexo ${i + 1} de ${valid.length}: ${valid[i].name}`;
+      detailUploadPercent = Math.round((i / valid.length) * 100);
+      const box = document.getElementById('cdUploadStatus');
+      if (box) {
+        box.classList.remove('hidden');
+        box.querySelector('span').textContent = detailUploadText;
+        box.querySelector('.upload-progress-fill').style.width = `${detailUploadPercent}%`;
+      }
+      const res = await uploadAttachment(caseId, valid[i], startOrder + i);
+      if (!res.ok) failed.push(`${valid[i].name} (${res.error})`);
+    }
+  } finally {
+    isUploadingInDetail = false;
+    detailUploadText = '';
+    detailUploadPercent = 0;
+  }
+
+  if (failed.length > 0) {
+    alert(`Alguns arquivos não puderam ser enviados:\n- ${failed.join('\n- ')}`);
+  }
+  await openCaseDetail(caseId, true);
 }
 
 async function postComment(caseId, type) {
@@ -916,7 +1247,6 @@ async function loadTemplates() {
   const sel = document.getElementById('docTemplateSelect');
   const prevSlug = sel.value;
 
-  // Agrupa os 16 modelos por esfera institucional
   const groups = ['denuncia_fl', 'pgr', 'pge', 'corregedoria'];
   sel.innerHTML = groups.map(cat => {
     const items = allTemplates.filter(t => t.category === cat);
@@ -967,7 +1297,6 @@ function applyTemplateChrome(tpl) {
   document.getElementById('pOrg').textContent = tpl?.org_name || '';
   document.getElementById('pUnit').textContent = tpl?.unit_name || '';
 
-  // Reordena título e subtítulo acima da barra de metadados no layout fiel ao PDF
   const titleEl = document.getElementById('pTitle');
   const basisEl = document.getElementById('pBasis');
   const metaEl = paper.querySelector('.paper-meta');
