@@ -343,6 +343,7 @@ button:disabled { opacity: 0.6; cursor: not-allowed; }
 .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 label { font-size: 12px; font-weight: 600; color: #334155; }
+.req-star { color: #b91c1c; font-weight: 700; }
 input, select, textarea {
   width: 100%;
   font-family: inherit;
@@ -354,7 +355,39 @@ input, select, textarea {
   color: var(--text);
 }
 textarea { resize: vertical; }
+.input-error {
+  border-color: #dc2626 !important;
+  background: #fef2f2 !important;
+  outline: none;
+}
 hr.sep { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
+
+/* SEÇÃO DE CONCLUSÃO / SENTENÇA */
+.conclusion-box {
+  border-color: #166534 !important;
+  background: #f0fdf4 !important;
+}
+.conclusion-summary {
+  border-color: #166534 !important;
+  background: #f0fdf4 !important;
+}
+.conclusion-summary p {
+  margin: 4px 0 8px;
+  font-size: 13px;
+  text-align: justify;
+  text-align-last: left;
+  text-justify: inter-word;
+  overflow-wrap: break-word;
+}
+.conclusion-warning {
+  font-size: 12px;
+  color: #991b1b;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 6px;
+  padding: 7px 10px;
+  margin-top: 6px;
+}
 
 /* FILA E ORDENAÇÃO DE ANEXOS (ILIMITADO) */
 .sr-only-input {
@@ -569,9 +602,59 @@ hr.sep { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
 .paper-meta { border: 1px solid #d7d2c8; background: #f6f4ef; padding: 10px 14px; font-size: 12px; line-height: 1.6; margin-bottom: 18px; }
 .paper-title { text-align: center; font-family: 'Cinzel', serif; font-size: 14.5px; font-weight: 700; color: var(--doc-accent, #1b2a4a); margin: 4px 0 8px; }
 .paper-basis { text-align: center; font-style: italic; font-size: 12px; color: #4b5563; margin-bottom: 16px; }
-.paper-body { font-size: 13.4px; line-height: 1.7; text-align: justify; white-space: pre-wrap; flex: 1; }
-.paper-scope { margin-top: 20px; border-left: 3.5px solid var(--doc-accent, #1b2a4a); background: #f5f3ed; padding: 10px 14px; font-size: 11.8px; }
-.paper-scope strong { display: block; font-family: 'Cinzel', serif; font-size: 10.5px; color: var(--doc-accent, #1b2a4a); margin-bottom: 3px; }
+
+/* CORPO DE TEXTO SEMPRE JUSTIFICADO EM TODOS OS DOCUMENTOS EMITIDOS */
+.paper-body {
+  font-size: 13.4px;
+  line-height: 1.7;
+  text-align: justify;
+  text-align-last: left;
+  text-justify: inter-word;
+  overflow-wrap: break-word;
+  white-space: normal;
+  flex: 1;
+}
+.doc-para {
+  margin: 0;
+  text-align: justify;
+  text-align-last: left;
+  text-justify: inter-word;
+  overflow-wrap: break-word;
+}
+.doc-spacer {
+  height: 0.72em;
+}
+.doc-section-heading {
+  font-family: 'Inter', sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #1b2a4a;
+  border-bottom: 1.5px solid #cbd5e1;
+  padding-bottom: 3px;
+  margin-bottom: 6px;
+  text-transform: uppercase;
+  text-align: left;
+}
+
+.paper-scope {
+  margin-top: 20px;
+  border-left: 3.5px solid var(--doc-accent, #1b2a4a);
+  background: #f5f3ed;
+  padding: 10px 14px;
+  font-size: 11.8px;
+  text-align: justify;
+  text-align-last: left;
+  text-justify: inter-word;
+}
+.paper-scope strong {
+  display: block;
+  font-family: 'Cinzel', serif;
+  font-size: 10.5px;
+  color: var(--doc-accent, #1b2a4a);
+  margin-bottom: 3px;
+  text-align: left;
+}
 .paper-footer { margin-top: 30px; }
 .paper-date { text-align: right; font-size: 12.5px; margin-bottom: 36px; }
 .paper-sig { text-align: center; max-width: 380px; margin: 0 auto; }
@@ -642,9 +725,10 @@ hr.sep { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
   color: #1b2a4a;
   border-bottom: 1.5px solid #cbd5e1;
   padding-bottom: 3px;
-  margin-top: 12px;
-  margin-bottom: 4px;
+  margin-top: 10px;
+  margin-bottom: 6px;
   text-transform: uppercase;
+  text-align: left;
 }
 .a4-paper.paper-pdf-layout .paper-scope { display: none; }
 .a4-paper.paper-pdf-layout .paper-footer {
@@ -775,4 +859,5 @@ hr.sep { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
   body { background: #fff; }
   .paper-scale-box { width: auto !important; height: auto !important; }
   .a4-paper { transform: none !important; box-shadow: none; border: none; width: 100%; }
+  .paper-body, .doc-para { text-align: justify !important; text-align-last: left !important; }
 }
