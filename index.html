@@ -49,6 +49,7 @@
       <button class="tab-btn auth-only hidden" type="button" data-tab="cases">Investigações &amp; Processos</button>
       <button class="tab-btn auth-only hidden" type="button" data-tab="docs" id="navDocs">Gerador de Documentos</button>
       <button class="tab-btn mp-only hidden" type="button" data-tab="templates">Editor de Modelos</button>
+      <button class="tab-btn mp-only hidden" type="button" data-tab="audit">Auditoria (Logs)</button>
       <button class="tab-btn admin-only hidden" type="button" data-tab="admin">Administração &amp; Whitelist</button>
     </nav>
   </header>
@@ -131,7 +132,7 @@
             <input type="text" id="fTarget" oninput="renderDocPreview()" />
           </div>
           <div class="field">
-            <label for="fBasis">Base Normativa / Assunto</label>
+            <label for="fBasis">Base Normativa / Subtítulo</label>
             <input type="text" id="fBasis" oninput="renderDocPreview()" />
           </div>
           <div class="field">
@@ -170,19 +171,19 @@
                 <div class="paper-unit" id="pUnit"></div>
               </div>
               <div class="paper-meta">
-                <div><strong>PROCESSO / ATO:</strong> <span id="pProtocol"></span></div>
-                <div><strong>INVESTIGADO:</strong> <span id="pInvestigated"></span></div>
-                <div><strong>LOCAL / FORO:</strong> <span id="pTarget"></span></div>
+                <div class="meta-investigated"><strong id="lblInvestigated">INVESTIGADO:</strong> <span id="pInvestigated"></span></div>
+                <div class="meta-protocol"><strong id="lblProtocol">PROCESSO / ATO:</strong> <span id="pProtocol"></span></div>
+                <div class="meta-target"><strong id="lblTarget">LOCAL / FORO:</strong> <span id="pTarget"></span></div>
               </div>
               <div class="paper-title" id="pTitle"></div>
               <div class="paper-basis" id="pBasis"></div>
               <div class="paper-body" id="pBody"></div>
-              <div class="paper-scope">
+              <div class="paper-scope" id="pScopeBox">
                 <strong>ALÇADA &amp; OBSERVAÇÃO INSTITUCIONAL</strong>
                 <span id="pScope"></span>
               </div>
               <div class="paper-footer">
-                <div class="paper-date">DATA: <span id="pDate"></span></div>
+                <div class="paper-date"><span id="pDateLabel">DATA:</span> <span id="pDate"></span></div>
                 <div class="paper-sig">
                   <div class="sig-line"></div>
                   <div class="sig-name" id="pSigName"></div>
@@ -206,7 +207,29 @@
       <div id="templatesAdminList" class="stack-list"></div>
     </section>
 
-    <!-- ABA 5: ADMINISTRAÇÃO & WHITELIST (EXCLUSIVO DONA) -->
+    <!-- ABA 5: AUDITORIA / LOGS (CORREGEDORIA / MP / DONA) -->
+    <section id="tab-audit" class="tab-panel hidden">
+      <div class="panel-header">
+        <div>
+          <h2>Registro de Auditoria &amp; Integridade</h2>
+          <p class="muted">Histórico automático e em tempo real de alterações em processos, vínculos de defesa, cargos, whitelist e modelos.</p>
+        </div>
+      </div>
+      <div class="filters-bar">
+        <input type="text" id="auditFilter" placeholder="Filtrar por texto, processo ou usuário..." oninput="renderAuditLogs()" />
+        <select id="auditTableFilter" onchange="renderAuditLogs()">
+          <option value="">Todas as áreas</option>
+          <option value="cases">Processos</option>
+          <option value="case_defense">Defesa</option>
+          <option value="document_templates">Modelos</option>
+          <option value="profiles">Cargos / Perfis</option>
+          <option value="whitelist">Whitelist</option>
+        </select>
+      </div>
+      <div id="auditList" class="mini-list"></div>
+    </section>
+
+    <!-- ABA 6: ADMINISTRAÇÃO & WHITELIST (EXCLUSIVO DONA) -->
     <section id="tab-admin" class="tab-panel hidden">
       <div class="panel-header">
         <div>
