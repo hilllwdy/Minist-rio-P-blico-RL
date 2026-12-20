@@ -20,12 +20,20 @@ const ALL_ROLES = [
 
 const MP_ROLES = ['admin', 'pgr', 'pge', 'corregedoria'];
 
+const CATEGORY_LABELS = {
+  denuncia_fl: 'Denúncia Criminal (Modelo FL / PDF)',
+  pgr: 'PGR (MPU / STF)',
+  pge: 'PGE (Estado)',
+  corregedoria: 'Corregedoria'
+};
+
 let currentUser = null;
 let currentProfile = null;
 let loadedUserId = null;
 let allCases = [];
 let allProfiles = [];
 let allTemplates = [];
+let allAuditLogs = [];
 let activeCaseId = null;
 let activeCaseData = null;
 let activeCaseDocs = [];
@@ -65,12 +73,46 @@ function hasRole(...roles) {
   return roles.some(r => currentProfile.roles.includes(r));
 }
 
+function isPdfTemplate(tpl) {
+  return Boolean(tpl && (tpl.slug === 'apresentacao_denuncia' || tpl.category === 'denuncia_fl'));
+}
+
+// Escapa o HTML antes de destacar cabeçalhos "SEÇÃO I/II/III" no layout de Denúncia
+function formatPdfBodyHtml(rawText) {
+  return esc(rawText)
+    .split('\n')
+    .map(line => (/^SEÇÃO\s+[IVXLC]+/i.test(line.trim())
+      ? `<span class="pdf-section-heading">${line}</span>`
+      : line))
+    .join('\n');
+}
+
 function syncBodyScrollLock() {
   const anyOpen =
     !document.getElementById('notifOverlay').classList.contains('hidden') ||
     !document.getElementById('mobilePreviewOverlay').classList.contains('hidden') ||
     Array.from(document.querySelectorAll('.modal')).some(m => !m.classList.contains('hidden'));
   document.body.classList.toggle('no-scroll', anyOpen);
+}
+
+function applyRoleVisibility() {
+  if (!currentProfile) return;
+  const badge = document.getElementById('userBadge');
+  badge.classList.remove('hidden');
+  badge.textContent = `${currentProfile.full_name} (${currentProfile.roles.join(', ').toUpperCase()})`;
+  badge.title = `${currentProfile.full_name} — ${currentProfile.roles.map(roleLabel).join(', ')}`;
+
+  document.querySelectorAll('.auth-only').forEach(el => el.classList.remove('hidden'));
+  document.querySelectorAll('.mp-only').forEach(el => el.classList.toggle('hidden', !hasRole(...MP_ROLES)));
+  document.querySelectorAll('.admin-only').forEach(el => el.classList.toggle('hidden', !hasRole('admin')));
+  document.getElementById('btnNewCase').classList.toggle(
+    'hidden',
+    !hasRole(...MP_ROLES, 'fbi_cid', 'fbi_hrt', 'fbi_med')
+  );
+  document.getElementById('navDocs').classList.toggle(
+    'hidden',
+    !hasRole(...MP_ROLES, 'promotor')
+  );
 }
 
 // ============================================================================
@@ -142,24 +184,8 @@ async function onUserLoggedIn(user) {
 
   document.getElementById('btnOpenAuth').classList.add('hidden');
   document.getElementById('btnLogout').classList.remove('hidden');
-  const badge = document.getElementById('userBadge');
-  badge.classList.remove('hidden');
-  badge.textContent = `${profile.full_name} (${profile.roles.join(', ').toUpperCase()})`;
-  badge.title = `${profile.full_name} — ${profile.roles.map(roleLabel).join(', ')}`;
+  applyRoleVisibility();
 
-  document.querySelectorAll('.auth-only').forEach(el => el.classList.remove('hidden'));
-  document.querySelectorAll('.mp-only').forEach(el => el.classList.toggle('hidden', !hasRole(...MP_ROLES)));
-  document.querySelectorAll('.admin-only').forEach(el => el.classList.toggle('hidden', !hasRole('admin')));
-  document.getElementById('btnNewCase').classList.toggle(
-    'hidden',
-    !hasRole(...MP_ROLES, 'fbi_cid', 'fbi_hrt', 'fbi_med')
-  );
-  document.getElementById('navDocs').classList.toggle(
-    'hidden',
-    !hasRole(...MP_ROLES, 'promotor')
-  );
-
-  // Pré-seleciona a divisão correta do FBI se aplicável
   const divSelect = document.getElementById('cDivision');
   if (divSelect) {
     if (hasRole('fbi_hrt') && !hasRole(...MP_ROLES)) divSelect.value = 'HRT';
@@ -167,8 +193,10 @@ async function onUserLoggedIn(user) {
     else if (hasRole('fbi_cid') && !hasRole(...MP_ROLES)) divSelect.value = 'CID';
   }
 
-  await Promise.all([loadProfiles(), loadCases(), loadTemplates(), loadNotifications()]);
-  if (hasRole('admin')) await loadAdminPanel();
+  const tasks = [loadProfiles(), loadCases(), loadTemplates(), loadNotifications()];
+  if (hasRole(...MP_ROLES)) tasks.push(loadAuditLogs());
+  if (hasRole('admin')) tasks.push(loadAdminPanel());
+  await Promise.all(tasks);
 }
 
 function onUserLoggedOut() {
@@ -177,6 +205,7 @@ function onUserLoggedOut() {
   currentProfile = null;
   activeCaseId = null;
   activeCaseData = null;
+  allAuditLogs = [];
   document.getElementById('btnOpenAuth').classList.remove('hidden');
   document.getElementById('btnLogout').classList.add('hidden');
   document.getElementById('userBadge').classList.add('hidden');
@@ -205,9 +234,7 @@ async function handleRegister(e) {
   const { data: wl, error: wlErr } = await sb.rpc('check_whitelist', {
     p_name: fullName, p_badge: badge, p_role: role
   });
-  if (wlErr) {
-    return alert('Erro técnico no Supabase: ' + wlErr.message);
-  }
+  if (wlErr) return alert('Erro técnico no Supabase: ' + wlErr.message);
   if (!wl || wl.length === 0) {
     return alert('Cadastro negado: Nome, Matrícula ou Cargo não conferem com a Whitelist ou já foram utilizados.');
   }
@@ -266,6 +293,23 @@ function setupRealtime() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'document_templates' }, () => {
       if (currentUser) loadTemplates();
     })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, async payload => {
+      if (!currentUser) return;
+      await loadProfiles();
+      if (payload.new && payload.new.id === currentUser.id) {
+        currentProfile = payload.new;
+        applyRoleVisibility();
+        loadCases();
+        loadTemplates();
+        if (hasRole(...MP_ROLES)) loadAuditLogs();
+        if (hasRole('admin')) loadAdminPanel();
+      } else if (hasRole('admin')) {
+        loadAdminPanel();
+      }
+    })
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'audit_logs' }, () => {
+      if (currentUser && hasRole(...MP_ROLES)) loadAuditLogs();
+    })
     .subscribe();
 }
 
@@ -274,7 +318,6 @@ function setupRealtime() {
 // ============================================================================
 function updatePaperScales() {
   const vw = window.innerWidth;
-  // Dentro de modal/aba há margens laterais; usa toda a largura disponível com folga
   const avail = Math.min(vw - 44, 794);
   const scale = Math.max(0.32, Math.min(1, avail / 794));
   document.documentElement.style.setProperty('--paper-scale', scale.toFixed(3));
@@ -401,6 +444,7 @@ async function openPublicSentence(caseId) {
   const { data: c } = await sb.from('cases').select('*').eq('id', caseId).single();
   if (!c) return;
   const paper = document.getElementById('sentencePaper');
+  paper.classList.remove('paper-pdf-layout');
   paper.style.setProperty('--doc-accent', '#1b2a4a');
   paper.innerHTML = `
     <div class="paper-header">
@@ -536,7 +580,18 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
   ]);
   activeCaseDocs = docs || [];
 
+  // Gera URLs assinadas (expiram em 1 hora) porque o bucket case-files agora é privado
+  const signedMap = {};
+  const attPaths = (atts || []).map(a => a.file_path);
+  if (attPaths.length > 0) {
+    const { data: signedList } = await sb.storage.from('case-files').createSignedUrls(attPaths, 3600);
+    (signedList || []).forEach(item => {
+      if (item.signedUrl) signedMap[item.path] = item.signedUrl;
+    });
+  }
+
   const isMP = hasRole(...MP_ROLES);
+  const isAdmin = hasRole('admin');
   const isProsecutor = c.prosecutor_id === currentUser.id;
   const isDefense = hasRole('advogado', 'defensoria') && !isMP && !isProsecutor;
 
@@ -593,11 +648,22 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
       <strong>Anexos dos Autos (${(atts||[]).length})</strong>
       <div class="mini-list">
         ${(atts||[]).map(a => {
-          const url = sb.storage.from('case-files').getPublicUrl(a.file_path).data.publicUrl;
-          return `<div class="mini-item"><a href="${esc(url)}" target="_blank" rel="noopener">📎 ${esc(a.file_name)}</a><span class="muted">${esc(getProfileName(a.uploaded_by))}</span></div>`;
+          const url = signedMap[a.file_path];
+          return `
+            <div class="mini-item">
+              ${url
+                ? `<a href="${esc(url)}" target="_blank" rel="noopener">📎 ${esc(a.file_name)}</a>`
+                : `<span>📎 ${esc(a.file_name)} <span class="muted">(link indisponível)</span></span>`
+              }
+              <div class="actions-row">
+                <span class="muted">${esc(getProfileName(a.uploaded_by))}</span>
+                ${isAdmin ? `<button class="btn-danger btn-sm" type="button" onclick="deleteAttachment('${esc(c.id)}', '${esc(a.id)}', '${esc(a.file_path)}')">Excluir</button>` : ''}
+              </div>
+            </div>
+          `;
         }).join('') || '<p class="muted">Sem anexos.</p>'}
       </div>
-      ${c.status !== 'Concluída' ? `
+      ${c.status !== 'Concluída' || isMP ? `
         <div style="margin-top:8px;">
           <input type="file" id="cdNewFile" multiple accept=".png,.jpg,.jpeg,.pdf" onchange="uploadMoreFiles('${esc(c.id)}', this)" />
         </div>
@@ -662,35 +728,59 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
   openModal('caseDetailModal');
 }
 
+async function deleteAttachment(caseId, attId, filePath) {
+  if (!confirm('Excluir este anexo definitivamente?')) return;
+  await sb.storage.from('case-files').remove([filePath]);
+  const { error } = await sb.from('case_attachments').delete().eq('id', attId);
+  if (error) return alert('Erro ao excluir anexo: ' + error.message);
+  openCaseDetail(caseId, true);
+}
+
 function openSavedDoc(docId) {
   const d = activeCaseDocs.find(x => x.id === docId);
   if (!d) return;
   const data = d.doc_data || {};
   const tpl = allTemplates.find(t => t.slug === d.template_slug);
+  const pdfMode = isPdfTemplate(tpl) || d.template_slug === 'apresentacao_denuncia';
+
   const paper = document.getElementById('docViewPaper');
+  paper.classList.toggle('paper-pdf-layout', pdfMode);
   paper.style.setProperty('--doc-accent', tpl?.accent_color || '#1b2a4a');
 
   document.getElementById('docViewTitle').textContent = d.doc_title;
+  const bodyContent = data.body || data.judge_ruling || '';
+
   paper.innerHTML = `
     <div class="paper-header">
       <div class="paper-org">${esc(data.org || tpl?.org_name || 'DEPARTAMENTO DE JUSTIÇA')}</div>
       <div class="paper-unit">${esc(data.unit || tpl?.unit_name || 'AUTOS OFICIAIS')}</div>
     </div>
-    <div class="paper-meta">
-      <div><strong>PROCESSO / ATO:</strong> ${esc(data.protocol || activeCaseData?.case_number || 'N/A')}</div>
-      <div><strong>INVESTIGADO:</strong> ${esc(data.investigated || activeCaseData?.involved_parties || 'N/A')}</div>
-      <div><strong>LOCAL / FORO:</strong> ${esc(data.target || 'Juízo Competente')}</div>
-    </div>
-    <div class="paper-title">${esc(d.doc_title)}</div>
-    <div class="paper-basis">${esc(data.basis || '')}</div>
-    <div class="paper-body">${esc(data.body || data.judge_ruling || '')}</div>
-    ${data.scope ? `<div class="paper-scope"><strong>ALÇADA &amp; OBSERVAÇÃO INSTITUCIONAL</strong><span>${esc(data.scope)}</span></div>` : ''}
+    ${pdfMode ? `
+      <div class="paper-title">${esc(d.doc_title)}</div>
+      <div class="paper-basis">${esc(data.basis || 'ENQUADRAMENTO PENAL E REQUERIMENTO DE PENA')}</div>
+      <div class="paper-meta">
+        <div class="meta-investigated"><strong>INVESTIGADO:</strong> ${esc(data.investigated || activeCaseData?.involved_parties || 'N/A')}</div>
+        <div class="meta-protocol"><strong>PROCESSO:</strong> ${esc(data.protocol || activeCaseData?.case_number || 'N/A')}</div>
+        <div class="meta-target"><strong>LOCAL DO CRIME:</strong> ${esc(data.target || 'Não especificado')}</div>
+      </div>
+      <div class="paper-body">${formatPdfBodyHtml(bodyContent)}</div>
+    ` : `
+      <div class="paper-meta">
+        <div><strong>PROCESSO / ATO:</strong> ${esc(data.protocol || activeCaseData?.case_number || 'N/A')}</div>
+        <div><strong>INVESTIGADO:</strong> ${esc(data.investigated || activeCaseData?.involved_parties || 'N/A')}</div>
+        <div><strong>LOCAL / FORO:</strong> ${esc(data.target || 'Juízo Competente')}</div>
+      </div>
+      <div class="paper-title">${esc(d.doc_title)}</div>
+      <div class="paper-basis">${esc(data.basis || '')}</div>
+      <div class="paper-body">${esc(bodyContent)}</div>
+      ${data.scope ? `<div class="paper-scope"><strong>ALÇADA &amp; OBSERVAÇÃO INSTITUCIONAL</strong><span>${esc(data.scope)}</span></div>` : ''}
+    `}
     <div class="paper-footer">
-      <div class="paper-date">DATA: ${esc(data.date || new Date(d.created_at).toLocaleDateString('pt-BR'))}</div>
+      <div class="paper-date"><span>DATA:</span> ${esc(data.date || new Date(d.created_at).toLocaleDateString('pt-BR'))}</div>
       <div class="paper-sig">
         <div class="sig-line"></div>
         <div class="sig-name">${esc(data.sig_name || getProfileName(d.author_id))}</div>
-        <div class="sig-role">${esc(data.sig_role || '')}</div>
+        <div class="sig-role">${esc(data.sig_role || (pdfMode ? 'Promotor de Justiça' : ''))}</div>
       </div>
     </div>
   `;
@@ -795,7 +885,6 @@ async function concludeCase(caseId) {
     is_public_sentence: true
   });
 
-  // Notifica envolvidos sobre a conclusão
   const c = activeCaseData;
   const { data: defRows } = await sb.from('case_defense').select('user_id').eq('case_id', caseId);
   const recipients = new Set();
@@ -821,18 +910,34 @@ async function deleteCase(caseId) {
 // GERADOR E EDITOR DE MODELOS DE DOCUMENTOS (PDF & JPG)
 // ============================================================================
 async function loadTemplates() {
-  const { data } = await sb.from('document_templates').select('*').order('category');
+  const { data } = await sb.from('document_templates').select('*').order('category').order('protocol_default');
   allTemplates = data || [];
 
   const sel = document.getElementById('docTemplateSelect');
-  sel.innerHTML = allTemplates.map(t => `<option value="${esc(t.slug)}">${esc(t.title)}</option>`).join('');
-  if (allTemplates.length > 0) loadSelectedTemplate();
+  const prevSlug = sel.value;
+
+  // Agrupa os 16 modelos por esfera institucional
+  const groups = ['denuncia_fl', 'pgr', 'pge', 'corregedoria'];
+  sel.innerHTML = groups.map(cat => {
+    const items = allTemplates.filter(t => t.category === cat);
+    if (items.length === 0) return '';
+    return `<optgroup label="${esc(CATEGORY_LABELS[cat] || cat.toUpperCase())}">` +
+      items.map(t => `<option value="${esc(t.slug)}">${esc(t.title)}</option>`).join('') +
+      `</optgroup>`;
+  }).join('');
+
+  if (prevSlug && allTemplates.some(t => t.slug === prevSlug)) {
+    sel.value = prevSlug;
+  }
+  if (allTemplates.length > 0 && !prevSlug) {
+    loadSelectedTemplate();
+  }
 
   if (hasRole(...MP_ROLES)) {
     document.getElementById('templatesAdminList').innerHTML = allTemplates.map(t => `
       <div class="card form-stack">
         <div class="case-top">
-          <strong>${esc(t.title)} <span class="muted">(${esc(t.slug)})</span></strong>
+          <strong>${esc(t.title)} <span class="muted">(${esc(CATEGORY_LABELS[t.category] || t.category)} · ${esc(t.slug)})</span></strong>
           <label style="display:flex;align-items:center;gap:6px;white-space:nowrap;">
             <input type="checkbox" style="width:auto;" ${t.released_to_prosecutors ? 'checked' : ''} onchange="toggleTemplateRelease('${esc(t.id)}', this.checked)">
             Liberado para Promotores
@@ -849,8 +954,39 @@ function defaultRoleTitleForTemplate(tpl) {
   if (tpl.category === 'pgr' && hasRole('pgr')) return 'Procuradora-Geral da República';
   if (tpl.category === 'pge' && hasRole('pge')) return 'Procuradora-Geral do Estado';
   if (tpl.category === 'corregedoria' && hasRole('corregedoria')) return 'Corregedora-Geral / Corregedoria';
-  if (tpl.category === 'denuncia_fl' && hasRole('promotor', ...MP_ROLES)) return 'Promotor(a) de Justiça';
+  if (isPdfTemplate(tpl)) return 'Promotor de Justiça';
   return currentProfile?.roles.map(roleLabel).join(' / ') || '';
+}
+
+function applyTemplateChrome(tpl) {
+  const paper = document.getElementById('docPaper');
+  const pdfMode = isPdfTemplate(tpl);
+  paper.classList.toggle('paper-pdf-layout', pdfMode);
+  paper.style.setProperty('--doc-accent', tpl?.accent_color || '#1b2a4a');
+
+  document.getElementById('pOrg').textContent = tpl?.org_name || '';
+  document.getElementById('pUnit').textContent = tpl?.unit_name || '';
+
+  // Reordena título e subtítulo acima da barra de metadados no layout fiel ao PDF
+  const titleEl = document.getElementById('pTitle');
+  const basisEl = document.getElementById('pBasis');
+  const metaEl = paper.querySelector('.paper-meta');
+  const bodyEl = document.getElementById('pBody');
+
+  if (pdfMode) {
+    paper.insertBefore(titleEl, metaEl);
+    paper.insertBefore(basisEl, metaEl);
+    document.getElementById('lblInvestigated').textContent = 'INVESTIGADO:';
+    document.getElementById('lblProtocol').textContent = 'PROCESSO:';
+    document.getElementById('lblTarget').textContent = 'LOCAL DO CRIME:';
+  } else {
+    paper.insertBefore(metaEl, bodyEl);
+    paper.insertBefore(titleEl, bodyEl);
+    paper.insertBefore(basisEl, bodyEl);
+    document.getElementById('lblInvestigated').textContent = 'INVESTIGADO:';
+    document.getElementById('lblProtocol').textContent = 'PROCESSO / ATO:';
+    document.getElementById('lblTarget').textContent = 'LOCAL / FORO:';
+  }
 }
 
 function loadSelectedTemplate() {
@@ -858,9 +994,7 @@ function loadSelectedTemplate() {
   const t = allTemplates.find(x => x.slug === slug);
   if (!t) return;
 
-  document.getElementById('docPaper').style.setProperty('--doc-accent', t.accent_color || '#1b2a4a');
-  document.getElementById('pOrg').textContent = t.org_name;
-  document.getElementById('pUnit').textContent = t.unit_name || '';
+  applyTemplateChrome(t);
 
   document.getElementById('fProtocol').value = t.protocol_default || '';
   document.getElementById('fTarget').value = t.target_default || '';
@@ -884,12 +1018,21 @@ function onSelectDocCase() {
 }
 
 function renderDocPreview() {
+  const slug = document.getElementById('docTemplateSelect').value;
+  const tpl = allTemplates.find(x => x.slug === slug);
+  const pdfMode = isPdfTemplate(tpl);
+
   document.getElementById('pProtocol').textContent = document.getElementById('fProtocol').value;
   document.getElementById('pInvestigated').textContent = document.getElementById('fInvestigated').value;
   document.getElementById('pTarget').textContent = document.getElementById('fTarget').value;
   document.getElementById('pTitle').textContent = document.getElementById('fTitle').value;
   document.getElementById('pBasis').textContent = document.getElementById('fBasis').value;
-  document.getElementById('pBody').textContent = document.getElementById('fBody').value;
+
+  const bodyEl = document.getElementById('pBody');
+  const rawBody = document.getElementById('fBody').value;
+  if (pdfMode) bodyEl.innerHTML = formatPdfBodyHtml(rawBody);
+  else bodyEl.textContent = rawBody;
+
   document.getElementById('pScope').textContent = document.getElementById('fScope').value;
   document.getElementById('pSigName').textContent = document.getElementById('fSigName').value;
   document.getElementById('pSigRole').textContent = document.getElementById('fSigRole').value;
@@ -971,10 +1114,10 @@ async function saveTemplateBase(id) {
   alert('Modelo atualizado!');
 }
 
-// Clona fora da tela sem transform para exportar sempre em A4 nítido mesmo no celular
 async function capturePaperCanvas(elementId) {
   const src = document.getElementById(elementId);
   const clone = src.cloneNode(true);
+  clone.style.setProperty('--doc-accent', src.style.getPropertyValue('--doc-accent') || '#1b2a4a');
   clone.style.transform = 'none';
   clone.style.position = 'fixed';
   clone.style.left = '-10000px';
@@ -984,8 +1127,9 @@ async function capturePaperCanvas(elementId) {
   clone.style.margin = '0';
   clone.style.boxShadow = 'none';
   document.body.appendChild(clone);
+  const bg = clone.classList.contains('paper-pdf-layout') ? '#ffffff' : '#fdfcfa';
   try {
-    return await html2canvas(clone, { scale: 2, backgroundColor: '#fdfcfa', useCORS: true, width: 794 });
+    return await html2canvas(clone, { scale: 2, backgroundColor: bg, useCORS: true, width: 794 });
   } finally {
     document.body.removeChild(clone);
   }
@@ -1016,6 +1160,49 @@ async function exportPaperPDF(elementId) {
     left -= pageH;
   }
   pdf.save(`documento_${Date.now()}.pdf`);
+}
+
+// ============================================================================
+// AUDITORIA / LOGS (CORREGEDORIA / MP / DONA)
+// ============================================================================
+async function loadAuditLogs() {
+  const { data } = await sb.from('audit_logs')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(120);
+  allAuditLogs = data || [];
+  renderAuditLogs();
+}
+
+function renderAuditLogs() {
+  const q = (document.getElementById('auditFilter')?.value || '').toLowerCase();
+  const tbl = document.getElementById('auditTableFilter')?.value || '';
+  const listEl = document.getElementById('auditList');
+  if (!listEl) return;
+
+  const filtered = allAuditLogs.filter(log =>
+    (!tbl || log.table_name === tbl) &&
+    (`${log.summary} ${log.actor_name || ''} ${log.table_name} ${log.action}`.toLowerCase().includes(q))
+  );
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = '<p class="muted">Nenhum registro de auditoria encontrado.</p>';
+    return;
+  }
+
+  listEl.innerHTML = filtered.map(log => `
+    <div class="mini-item" style="align-items:flex-start;">
+      <div style="flex:1;min-width:200px;">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px;">
+          <span class="audit-badge audit-${esc(log.action)}">${esc(log.action)}</span>
+          <strong style="font-size:12px;">${esc(log.table_name)}</strong>
+          <span class="muted">por ${esc(log.actor_name || 'Sistema')}</span>
+        </div>
+        <div>${esc(log.summary)}</div>
+      </div>
+      <span class="muted" style="white-space:nowrap;">${esc(new Date(log.created_at).toLocaleString('pt-BR'))}</span>
+    </div>
+  `).join('');
 }
 
 // ============================================================================
@@ -1138,6 +1325,7 @@ function switchTab(tab) {
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
   document.getElementById(`tab-${tab}`).classList.remove('hidden');
   if (tab === 'docs') updatePaperScales();
+  if (tab === 'audit' && hasRole(...MP_ROLES)) loadAuditLogs();
 }
 
 function toggleAuthMode(mode) {
