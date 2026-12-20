@@ -1,7 +1,7 @@
 // ============================================================================
 // CONFIGURAÇÃO DO SUPABASE (SUBSTITUA PELAS SUAS CHAVES)
 // ============================================================================
-const SUPABASE_URL = 'https://zonddgihutotxjkcaoox.supabase.co/rest/v1/';
+const SUPABASE_URL = 'https://zonddgihutotxjkcaoox.supabase.co';
 const SUPABASE_ANON_KEY = 'sb_publishable_qvck_-0rRcZe_9RXiINEkQ_n6BtvlK-';
 const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
