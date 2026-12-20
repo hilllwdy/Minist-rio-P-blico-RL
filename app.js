@@ -1169,7 +1169,7 @@ function openSavedDoc(docId) {
     paper.innerHTML = `
       <div class="paper-header">
         <div class="paper-org">DEPARTAMENTO DE JUSTIÇA · ESTADO DA FLÓRIDA</div>
-        <div class="paper-unit">DOCUMENTO FINAL CONSOLIDADO — SENTENÇA DEFINTIVA</div>
+        <div class="paper-unit">DOCUMENTO FINAL CONSOLIDADO — SENTENÇA DEFINITIVA</div>
       </div>
       <div class="paper-meta">
         <div><strong>PROCESSO:</strong> ${esc(data.protocol || activeCaseData?.case_number || 'N/A')}</div>
