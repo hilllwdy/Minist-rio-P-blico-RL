@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Sistema Integrado de Justiça e Investigação · Flórida</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -18,42 +18,39 @@
 
   <!-- TOPBAR -->
   <header class="topbar">
-    <div class="brand">
-      <div class="brand-crest">⚖️</div>
-      <div>
-        <h1>DEPARTAMENTO DE JUSTIÇA &amp; MINISTÉRIO PÚBLICO</h1>
-        <span class="brand-sub">Portal Integrado de Investigações, Autos e Transparência</span>
-      </div>
-    </div>
-
-    <nav class="nav-tabs" id="mainNav">
-      <button class="tab-btn active" data-tab="public">Processos Finalizados (Público)</button>
-      <button class="tab-btn auth-only hidden" data-tab="cases">Investigações &amp; Processos</button>
-      <button class="tab-btn auth-only hidden" data-tab="docs" id="navDocs">Gerador de Documentos</button>
-      <button class="tab-btn mp-only hidden" data-tab="templates">Editor de Modelos</button>
-      <button class="tab-btn admin-only hidden" data-tab="admin">Administração &amp; Whitelist</button>
-    </nav>
-
-    <div class="topbar-right">
-      <!-- Notificações -->
-      <div class="notif-wrap auth-only hidden">
-        <button class="icon-btn" id="btnNotif" title="Notificações">
-          🔔 <span class="badge-count hidden" id="notifCount">0</span>
-        </button>
-        <div class="notif-dropdown hidden" id="notifDropdown">
-          <div class="notif-header">
-            <strong>Notificações</strong>
-            <button class="link-btn" onclick="markAllRead()">Marcar lidas</button>
-          </div>
-          <div class="notif-list" id="notifList"></div>
+    <div class="topbar-main">
+      <div class="brand">
+        <div class="brand-crest" aria-hidden="true">⚖️</div>
+        <div class="brand-text">
+          <h1>DEPARTAMENTO DE JUSTIÇA &amp; MINISTÉRIO PÚBLICO</h1>
+          <span class="brand-sub">Portal Integrado de Investigações, Autos e Transparência</span>
         </div>
       </div>
 
-      <!-- Usuário / Login -->
-      <div id="userBadge" class="user-badge hidden"></div>
-      <button class="btn-primary" id="btnOpenAuth" onclick="openModal('authModal')">Entrar / Cadastrar</button>
-      <button class="btn-light hidden" id="btnLogout" onclick="logout()">Sair</button>
+      <div class="topbar-right">
+        <button class="btn-light preview-trigger" id="btnMobilePreview" type="button" onclick="openMobilePreview()" title="Simular visualização no celular">
+          📱 <span class="hide-xs">Preview Mobile</span>
+        </button>
+
+        <!-- Sino de Notificações -->
+        <button class="icon-btn auth-only hidden" id="btnNotif" type="button" onclick="openNotifModal()" title="Notificações" aria-label="Abrir notificações">
+          🔔 <span class="badge-count hidden" id="notifCount">0</span>
+        </button>
+
+        <!-- Usuário / Login -->
+        <div id="userBadge" class="user-badge hidden"></div>
+        <button class="btn-primary" id="btnOpenAuth" type="button" onclick="openModal('authModal')">Entrar / Cadastrar</button>
+        <button class="btn-light hidden" id="btnLogout" type="button" onclick="logout()">Sair</button>
+      </div>
     </div>
+
+    <nav class="nav-tabs" id="mainNav" aria-label="Navegação principal">
+      <button class="tab-btn active" type="button" data-tab="public">Processos Finalizados</button>
+      <button class="tab-btn auth-only hidden" type="button" data-tab="cases">Investigações &amp; Processos</button>
+      <button class="tab-btn auth-only hidden" type="button" data-tab="docs" id="navDocs">Gerador de Documentos</button>
+      <button class="tab-btn mp-only hidden" type="button" data-tab="templates">Editor de Modelos</button>
+      <button class="tab-btn admin-only hidden" type="button" data-tab="admin">Administração &amp; Whitelist</button>
+    </nav>
   </header>
 
   <main class="container">
@@ -76,7 +73,7 @@
           <h2>Investigações &amp; Processos</h2>
           <p class="muted" id="casesSubtitle">Acesso restrito conforme sua lotação e permissões.</p>
         </div>
-        <button class="btn-primary hidden" id="btnNewCase" onclick="openModal('newCaseModal')">+ Nova Investigação</button>
+        <button class="btn-primary hidden" type="button" id="btnNewCase" onclick="openModal('newCaseModal')">+ Nova Investigação</button>
       </div>
 
       <div class="filters-bar">
@@ -93,7 +90,7 @@
       <div id="casesGrid" class="cards-grid"></div>
     </section>
 
-    <!-- ABA 3: GERADOR DE DOCUMENTOS (RELATÓRIO DE CONDUTA / DENÚNCIA FL) -->
+    <!-- ABA 3: GERADOR DE DOCUMENTOS -->
     <section id="tab-docs" class="tab-panel hidden">
       <div class="panel-header">
         <div>
@@ -101,96 +98,99 @@
           <p class="muted">Preencha, vincule a um processo ou exporte em PDF (A4) e JPG.</p>
         </div>
         <div class="actions-row">
-          <button class="btn-secondary" onclick="saveDocDraft()">Salvar Rascunho</button>
-          <button class="btn-secondary" onclick="saveDocToSystem()">Salvar no Processo</button>
-          <button class="btn-secondary" onclick="exportPaperJPG('docPaper')">Exportar JPG</button>
-          <button class="btn-primary" onclick="exportPaperPDF('docPaper')">Exportar PDF (A4)</button>
+          <button class="btn-secondary" type="button" onclick="saveDocDraft()">Salvar Rascunho</button>
+          <button class="btn-secondary" type="button" onclick="loadDocDraft()">Carregar Rascunho</button>
+          <button class="btn-secondary" type="button" onclick="saveDocToSystem()">Salvar no Processo</button>
+          <button class="btn-secondary" type="button" onclick="exportPaperJPG('docPaper')">Exportar JPG</button>
+          <button class="btn-primary" type="button" onclick="exportPaperPDF('docPaper')">Exportar PDF (A4)</button>
         </div>
       </div>
 
       <div class="doc-workspace">
         <aside class="doc-controls">
           <div class="field">
-            <label>Modelo de Documento</label>
+            <label for="docTemplateSelect">Modelo de Documento</label>
             <select id="docTemplateSelect" onchange="loadSelectedTemplate()"></select>
           </div>
           <div class="field">
-            <label>Vincular ao Processo</label>
-            <select id="docCaseSelect"></select>
+            <label for="docCaseSelect">Vincular ao Processo</label>
+            <select id="docCaseSelect" onchange="onSelectDocCase()"></select>
           </div>
           <div class="row-2">
             <div class="field">
-              <label>Protocolo / Nº Processo</label>
+              <label for="fProtocol">Protocolo / Nº Processo</label>
               <input type="text" id="fProtocol" oninput="renderDocPreview()" />
             </div>
             <div class="field">
-              <label>Investigado / Envolvido</label>
+              <label for="fInvestigated">Investigado / Envolvido</label>
               <input type="text" id="fInvestigated" placeholder="Nome do investigado" oninput="renderDocPreview()" />
             </div>
           </div>
           <div class="field">
-            <label>Local do Crime / Destinatário</label>
+            <label for="fTarget">Local do Crime / Destinatário</label>
             <input type="text" id="fTarget" oninput="renderDocPreview()" />
           </div>
           <div class="field">
-            <label>Base Normativa / Assunto</label>
+            <label for="fBasis">Base Normativa / Assunto</label>
             <input type="text" id="fBasis" oninput="renderDocPreview()" />
           </div>
           <div class="field">
-            <label>Título do Documento</label>
+            <label for="fTitle">Título do Documento</label>
             <input type="text" id="fTitle" oninput="renderDocPreview()" />
           </div>
           <div class="field">
-            <label>Corpo do Documento (editável)</label>
+            <label for="fBody">Corpo do Documento (editável)</label>
             <textarea id="fBody" rows="12" oninput="renderDocPreview()"></textarea>
           </div>
           <div class="field">
-            <label>Nota de Alçada / Rodapé Institucional</label>
+            <label for="fScope">Nota de Alçada / Rodapé Institucional</label>
             <textarea id="fScope" rows="2" oninput="renderDocPreview()"></textarea>
           </div>
           <div class="row-2">
             <div class="field">
-              <label>Autoridade Signatária</label>
+              <label for="fSigName">Autoridade Signatária</label>
               <input type="text" id="fSigName" oninput="renderDocPreview()" />
             </div>
             <div class="field">
-              <label>Cargo</label>
+              <label for="fSigRole">Cargo</label>
               <input type="text" id="fSigRole" oninput="renderDocPreview()" />
             </div>
           </div>
           <div class="field">
-            <label>Data</label>
+            <label for="fDate">Data</label>
             <input type="text" id="fDate" oninput="renderDocPreview()" />
           </div>
         </aside>
 
         <div class="paper-wrap">
-          <article id="docPaper" class="a4-paper">
-            <div class="paper-header">
-              <div class="paper-org" id="pOrg"></div>
-              <div class="paper-unit" id="pUnit"></div>
-            </div>
-            <div class="paper-meta">
-              <div><strong>PROCESSO / ATO:</strong> <span id="pProtocol"></span></div>
-              <div><strong>INVESTIGADO:</strong> <span id="pInvestigated"></span></div>
-              <div><strong>LOCAL / FORO:</strong> <span id="pTarget"></span></div>
-            </div>
-            <div class="paper-title" id="pTitle"></div>
-            <div class="paper-basis" id="pBasis"></div>
-            <div class="paper-body" id="pBody"></div>
-            <div class="paper-scope">
-              <strong>ALÇADA &amp; OBSERVAÇÃO INSTITUCIONAL</strong>
-              <span id="pScope"></span>
-            </div>
-            <div class="paper-footer">
-              <div class="paper-date">DATA: <span id="pDate"></span></div>
-              <div class="paper-sig">
-                <div class="sig-line"></div>
-                <div class="sig-name" id="pSigName"></div>
-                <div class="sig-role" id="pSigRole"></div>
+          <div class="paper-scale-box" id="docPaperScaleBox">
+            <article id="docPaper" class="a4-paper">
+              <div class="paper-header">
+                <div class="paper-org" id="pOrg"></div>
+                <div class="paper-unit" id="pUnit"></div>
               </div>
-            </div>
-          </article>
+              <div class="paper-meta">
+                <div><strong>PROCESSO / ATO:</strong> <span id="pProtocol"></span></div>
+                <div><strong>INVESTIGADO:</strong> <span id="pInvestigated"></span></div>
+                <div><strong>LOCAL / FORO:</strong> <span id="pTarget"></span></div>
+              </div>
+              <div class="paper-title" id="pTitle"></div>
+              <div class="paper-basis" id="pBasis"></div>
+              <div class="paper-body" id="pBody"></div>
+              <div class="paper-scope">
+                <strong>ALÇADA &amp; OBSERVAÇÃO INSTITUCIONAL</strong>
+                <span id="pScope"></span>
+              </div>
+              <div class="paper-footer">
+                <div class="paper-date">DATA: <span id="pDate"></span></div>
+                <div class="paper-sig">
+                  <div class="sig-line"></div>
+                  <div class="sig-name" id="pSigName"></div>
+                  <div class="sig-role" id="pSigRole"></div>
+                </div>
+              </div>
+            </article>
+          </div>
         </div>
       </div>
     </section>
@@ -220,16 +220,16 @@
           <h3>Pré-autorizar Usuário (Whitelist)</h3>
           <form id="whitelistForm" onsubmit="addWhitelist(event)" class="form-stack">
             <div class="field">
-              <label>Nome Completo Exato</label>
+              <label for="wlName">Nome Completo Exato</label>
               <input type="text" id="wlName" required />
             </div>
             <div class="row-2">
               <div class="field">
-                <label>Matrícula / ID</label>
+                <label for="wlBadge">Matrícula / ID</label>
                 <input type="text" id="wlBadge" required placeholder="Ex: FBI-CID-01" />
               </div>
               <div class="field">
-                <label>Divisão / Órgão</label>
+                <label for="wlDivision">Divisão / Órgão</label>
                 <input type="text" id="wlDivision" placeholder="Ex: CID, MP, OAB" />
               </div>
             </div>
@@ -239,7 +239,7 @@
             </div>
             <button type="submit" class="btn-primary">Adicionar à Whitelist</button>
           </form>
-          <hr />
+          <hr class="sep" />
           <h4>Registros na Whitelist</h4>
           <div id="whitelistTable" class="mini-list"></div>
         </div>
@@ -252,25 +252,73 @@
     </section>
   </main>
 
+  <!-- MODAL CENTRALIZADO DE NOTIFICAÇÕES -->
+  <div class="notif-overlay hidden" id="notifOverlay" onclick="onNotifOverlayClick(event)" role="dialog" aria-modal="true" aria-labelledby="notifDialogTitle">
+    <div class="notif-dialog">
+      <div class="notif-header">
+        <div>
+          <strong id="notifDialogTitle">Notificações</strong>
+          <span class="muted notif-sub" id="notifTotalLabel"></span>
+        </div>
+        <div class="actions-row">
+          <button class="link-btn" type="button" onclick="markAllRead()">Marcar lidas</button>
+          <button class="close-btn" type="button" onclick="closeNotifModal()" aria-label="Fechar notificações">&times;</button>
+        </div>
+      </div>
+      <div class="notif-list" id="notifList"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: MOBILE PREVIEW ADAPTATIVO -->
+  <div class="preview-overlay hidden" id="mobilePreviewOverlay" onclick="onPreviewOverlayClick(event)" role="dialog" aria-modal="true" aria-label="Mobile Preview">
+    <div class="preview-shell">
+      <div class="preview-toolbar">
+        <div class="preview-title">
+          <strong>📱 Mobile Preview</strong>
+          <span class="dim-badge" id="previewDimBadge">390 × 844 px</span>
+        </div>
+        <div class="preview-presets">
+          <button class="preset-btn" type="button" data-preset="360x800" onclick="setPreviewDevice(360, 800, this)">360</button>
+          <button class="preset-btn active" type="button" data-preset="390x844" onclick="setPreviewDevice(390, 844, this)">390</button>
+          <button class="preset-btn" type="button" data-preset="412x915" onclick="setPreviewDevice(412, 915, this)">412</button>
+          <button class="preset-btn" type="button" data-preset="430x932" onclick="setPreviewDevice(430, 932, this)">430</button>
+          <button class="preset-btn" type="button" data-preset="768x1024" onclick="setPreviewDevice(768, 1024, this)">Tablet</button>
+          <button class="preset-btn" type="button" onclick="rotatePreview()">↻ Girar</button>
+        </div>
+        <div class="preview-sliders">
+          <label>L: <input type="range" id="previewWidthRange" min="320" max="860" value="390" oninput="updateCustomPreviewSize()" /></label>
+          <label>A: <input type="range" id="previewHeightRange" min="520" max="1080" value="844" oninput="updateCustomPreviewSize()" /></label>
+        </div>
+        <button class="close-btn preview-close" type="button" onclick="closeMobilePreview()" aria-label="Fechar preview">&times;</button>
+      </div>
+      <div class="preview-stage" id="previewStage">
+        <div class="device-bezel" id="previewDeviceWrap">
+          <div class="device-notch" aria-hidden="true"></div>
+          <iframe id="previewFrame" title="Visualização Mobile do Sistema"></iframe>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- MODAL: LOGIN / CADASTRO -->
-  <div class="modal hidden" id="authModal">
+  <div class="modal hidden" id="authModal" onclick="onModalBackdropClick(event, 'authModal')">
     <div class="modal-box">
       <div class="modal-header">
         <h3 id="authTitle">Acesso ao Sistema</h3>
-        <button class="close-btn" onclick="closeModal('authModal')">&times;</button>
+        <button class="close-btn" type="button" onclick="closeModal('authModal')">&times;</button>
       </div>
       <div class="auth-switch">
-        <button class="tab-btn active" id="btnShowLogin" onclick="toggleAuthMode('login')">Entrar</button>
-        <button class="tab-btn" id="btnShowRegister" onclick="toggleAuthMode('register')">Cadastrar (Whitelist)</button>
+        <button class="tab-btn active" type="button" id="btnShowLogin" onclick="toggleAuthMode('login')">Entrar</button>
+        <button class="tab-btn" type="button" id="btnShowRegister" onclick="toggleAuthMode('register')">Cadastrar (Whitelist)</button>
       </div>
 
       <form id="loginForm" onsubmit="handleLogin(event)" class="form-stack">
         <div class="field">
-          <label>E-mail</label>
+          <label for="loginEmail">E-mail</label>
           <input type="email" id="loginEmail" required />
         </div>
         <div class="field">
-          <label>Senha</label>
+          <label for="loginPassword">Senha</label>
           <input type="password" id="loginPassword" required />
         </div>
         <button type="submit" class="btn-primary">Entrar</button>
@@ -278,25 +326,25 @@
 
       <form id="registerForm" onsubmit="handleRegister(event)" class="form-stack hidden">
         <div class="field">
-          <label>Nome Completo (exatamente como autorizado)</label>
+          <label for="regName">Nome Completo (exatamente como autorizado)</label>
           <input type="text" id="regName" required />
         </div>
         <div class="row-2">
           <div class="field">
-            <label>Matrícula / ID</label>
+            <label for="regBadge">Matrícula / ID</label>
             <input type="text" id="regBadge" required />
           </div>
           <div class="field">
-            <label>Cargo Autorizado</label>
+            <label for="regRole">Cargo Autorizado</label>
             <select id="regRole" required></select>
           </div>
         </div>
         <div class="field">
-          <label>E-mail para Login</label>
+          <label for="regEmail">E-mail para Login</label>
           <input type="email" id="regEmail" required />
         </div>
         <div class="field">
-          <label>Senha (mín. 6 caracteres)</label>
+          <label for="regPassword">Senha (mín. 6 caracteres)</label>
           <input type="password" id="regPassword" minlength="6" required />
         </div>
         <button type="submit" class="btn-primary">Validar Whitelist e Criar Conta</button>
@@ -305,20 +353,20 @@
   </div>
 
   <!-- MODAL: NOVA INVESTIGAÇÃO (FBI / MP) -->
-  <div class="modal hidden" id="newCaseModal">
+  <div class="modal hidden" id="newCaseModal" onclick="onModalBackdropClick(event, 'newCaseModal')">
     <div class="modal-box">
       <div class="modal-header">
         <h3>Nova Investigação</h3>
-        <button class="close-btn" onclick="closeModal('newCaseModal')">&times;</button>
+        <button class="close-btn" type="button" onclick="closeModal('newCaseModal')">&times;</button>
       </div>
       <form id="newCaseForm" onsubmit="createCase(event)" class="form-stack">
         <div class="row-2">
           <div class="field">
-            <label>Número do Caso</label>
+            <label for="cNumber">Número do Caso</label>
             <input type="text" id="cNumber" required placeholder="Ex: CID-2026-8801" />
           </div>
           <div class="field">
-            <label>Divisão</label>
+            <label for="cDivision">Divisão</label>
             <select id="cDivision" required>
               <option value="CID">FBI - CID</option>
               <option value="HRT">FBI - HRT</option>
@@ -328,25 +376,25 @@
           </div>
         </div>
         <div class="field">
-          <label>Título da Investigação</label>
+          <label for="cTitle">Título da Investigação</label>
           <input type="text" id="cTitle" required />
         </div>
         <div class="row-2">
           <div class="field">
-            <label>Envolvidos / Investigados</label>
+            <label for="cInvolved">Envolvidos / Investigados</label>
             <input type="text" id="cInvolved" placeholder="Nomes separados por vírgula" />
           </div>
           <div class="field">
-            <label>Data dos Fatos</label>
+            <label for="cDate">Data dos Fatos</label>
             <input type="date" id="cDate" />
           </div>
         </div>
         <div class="field">
-          <label>Relatório / Descrição Inicial</label>
+          <label for="cDesc">Relatório / Descrição Inicial</label>
           <textarea id="cDesc" rows="4" required></textarea>
         </div>
         <div class="field">
-          <label>Anexos Iniciais (.png, .jpg, .pdf — múltiplos permitidos)</label>
+          <label for="cFiles">Anexos Iniciais (.png, .jpg, .pdf — múltiplos permitidos)</label>
           <input type="file" id="cFiles" multiple accept=".png,.jpg,.jpeg,.pdf" />
         </div>
         <button type="submit" class="btn-primary">Registrar e Enviar ao MP</button>
@@ -355,29 +403,50 @@
   </div>
 
   <!-- MODAL: DETALHES DO PROCESSO -->
-  <div class="modal hidden" id="caseDetailModal">
+  <div class="modal hidden" id="caseDetailModal" onclick="onModalBackdropClick(event, 'caseDetailModal')">
     <div class="modal-box modal-xl">
       <div class="modal-header">
         <h3 id="cdTitle">Detalhes do Processo</h3>
-        <button class="close-btn" onclick="closeModal('caseDetailModal')">&times;</button>
+        <button class="close-btn" type="button" onclick="closeModal('caseDetailModal')">&times;</button>
       </div>
       <div id="caseDetailBody"></div>
     </div>
   </div>
 
+  <!-- MODAL: VISUALIZAR DOCUMENTO SALVO NO PROCESSO -->
+  <div class="modal hidden" id="docViewModal" onclick="onModalBackdropClick(event, 'docViewModal')">
+    <div class="modal-box modal-xl">
+      <div class="modal-header">
+        <h3 id="docViewTitle">Documento do Processo</h3>
+        <div class="actions-row">
+          <button class="btn-secondary" type="button" onclick="exportPaperJPG('docViewPaper')">Exportar JPG</button>
+          <button class="btn-primary" type="button" onclick="exportPaperPDF('docViewPaper')">Exportar PDF (A4)</button>
+          <button class="close-btn" type="button" onclick="closeModal('docViewModal')">&times;</button>
+        </div>
+      </div>
+      <div class="paper-wrap">
+        <div class="paper-scale-box" id="docViewScaleBox">
+          <article id="docViewPaper" class="a4-paper"></article>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- MODAL: VISUALIZAR SENTENÇA FINAL (PÚBLICO / EXPORTAÇÃO) -->
-  <div class="modal hidden" id="sentenceModal">
+  <div class="modal hidden" id="sentenceModal" onclick="onModalBackdropClick(event, 'sentenceModal')">
     <div class="modal-box modal-xl">
       <div class="modal-header">
         <h3>Documento Final Consolidado — Sentença / Pena Deferida</h3>
         <div class="actions-row">
-          <button class="btn-secondary" onclick="exportPaperJPG('sentencePaper')">Exportar JPG</button>
-          <button class="btn-primary" onclick="exportPaperPDF('sentencePaper')">Exportar PDF (A4)</button>
-          <button class="close-btn" onclick="closeModal('sentenceModal')">&times;</button>
+          <button class="btn-secondary" type="button" onclick="exportPaperJPG('sentencePaper')">Exportar JPG</button>
+          <button class="btn-primary" type="button" onclick="exportPaperPDF('sentencePaper')">Exportar PDF (A4)</button>
+          <button class="close-btn" type="button" onclick="closeModal('sentenceModal')">&times;</button>
         </div>
       </div>
       <div class="paper-wrap">
-        <article id="sentencePaper" class="a4-paper"></article>
+        <div class="paper-scale-box" id="sentenceScaleBox">
+          <article id="sentencePaper" class="a4-paper"></article>
+        </div>
       </div>
     </div>
   </div>
