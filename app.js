@@ -107,13 +107,57 @@ function isPdfTemplate(tpl) {
   return Boolean(tpl && (tpl.slug === 'apresentacao_denuncia' || tpl.category === 'denuncia_fl'));
 }
 
-function formatPdfBodyHtml(rawText) {
-  return esc(rawText)
-    .split('\n')
-    .map(line => (/^SEÇÃO\s+[IVXLC]+/i.test(line.trim())
-      ? `<span class="pdf-section-heading">${line}</span>`
-      : line))
-    .join('\n');
+// Renderiza todo o corpo de texto dos documentos em blocos <p> justificados
+// (com última linha alinhada à esquerda e cabeçalhos de seção preservados à esquerda).
+function formatJustifiedBodyHtml(rawText, pdfMode = false) {
+  const lines = String(rawText ?? '').replace(/\r\n/g, '\n').split('\n');
+  return lines.map(line => {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      return '<div class="doc-spacer" aria-hidden="true"></div>';
+    }
+    if (pdfMode && /^SEÇÃO\s+[IVXLC]+/i.test(trimmed)) {
+      return `<div class="pdf-section-heading">${esc(trimmed)}</div>`;
+    }
+    const leadMatch = line.match(/^(\s+)/);
+    const leadSpaces = leadMatch ? '&nbsp;'.repeat(leadMatch[1].length) : '';
+    return `<p class="doc-para">${leadSpaces}${esc(line.trimStart())}</p>`;
+  }).join('');
+}
+
+function validateConclusionFields(reqEl, rapEl, rulEl) {
+  [reqEl, rapEl, rulEl].forEach(el => el?.classList.remove('input-error'));
+  const requestedSentence = (reqEl?.value || '').trim();
+  const rapporteurName = (rapEl?.value || '').trim();
+  const judgeRuling = (rulEl?.value || '').trim();
+
+  const missing = [];
+  let firstInvalid = null;
+
+  if (!requestedSentence) {
+    missing.push('Descrição da Sentença Requerida');
+    reqEl?.classList.add('input-error');
+    if (!firstInvalid) firstInvalid = reqEl;
+  }
+  if (!rapporteurName) {
+    missing.push('Relator que deferiu');
+    rapEl?.classList.add('input-error');
+    if (!firstInvalid) firstInvalid = rapEl;
+  }
+  if (!judgeRuling) {
+    missing.push('Despacho do Juiz / Pena Deferida');
+    rulEl?.classList.add('input-error');
+    if (!firstInvalid) firstInvalid = rulEl;
+  }
+
+  if (missing.length > 0) {
+    firstInvalid?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    firstInvalid?.focus();
+    alert(`Preencha obrigatoriamente antes de concluir o processo:\n- ${missing.join('\n- ')}`);
+    return null;
+  }
+
+  return { requestedSentence, rapporteurName, judgeRuling };
 }
 
 function syncBodyScrollLock() {
@@ -475,7 +519,6 @@ function handleNewCaseFilesSelected(input) {
   if (input.files && input.files.length > 0) {
     appendPendingCaseFiles(input.files);
   }
-  // Limpa o input para permitir adicionar novos lotes sem sobrescrever os anteriores
   input.value = '';
 }
 
@@ -580,8 +623,10 @@ async function loadPublicCases() {
     return;
   }
   grid.innerHTML = data.map(c => {
+    const req = c.requested_sentence || '';
+    const reqSnippet = req ? (req.length > 120 ? `${req.slice(0, 120)}...` : req) : 'Não informada (registro anterior)';
     const ruling = c.judge_ruling || '';
-    const snippet = ruling.length > 140 ? `${ruling.slice(0, 140)}...` : ruling;
+    const rulSnippet = ruling.length > 120 ? `${ruling.slice(0, 120)}...` : ruling;
     return `
       <div class="card case-card">
         <div class="case-top">
@@ -590,7 +635,9 @@ async function loadPublicCases() {
         </div>
         <strong>${esc(c.title)}</strong>
         <p class="muted">Envolvidos: ${esc(c.involved_parties || 'Não informado')}</p>
-        <p style="font-size:12.5px;margin:4px 0;"><strong>Pena / Despacho:</strong> ${esc(snippet)}</p>
+        <p style="font-size:12.5px;margin:2px 0;"><strong>Relator que deferiu:</strong> ${esc(c.rapporteur_name || 'Não informado (registro anterior)')}</p>
+        <p style="font-size:12.5px;margin:2px 0;"><strong>Sentença requerida:</strong> ${esc(reqSnippet)}</p>
+        <p style="font-size:12.5px;margin:2px 0 6px;"><strong>Pena / Despacho:</strong> ${esc(rulSnippet)}</p>
         <button class="btn-primary" type="button" onclick="openPublicSentence('${esc(c.id)}')">Ver Sentença Final (PDF/JPG)</button>
       </div>
     `;
@@ -600,6 +647,7 @@ async function loadPublicCases() {
 async function openPublicSentence(caseId) {
   const { data: c } = await sb.from('cases').select('*').eq('id', caseId).single();
   if (!c) return;
+  const dateLabel = new Date(c.concluded_at || c.updated_at).toLocaleDateString('pt-BR');
   const paper = document.getElementById('sentencePaper');
   paper.classList.remove('paper-pdf-layout');
   paper.style.setProperty('--doc-accent', '#1b2a4a');
@@ -612,17 +660,31 @@ async function openPublicSentence(caseId) {
       <div><strong>PROCESSO:</strong> ${esc(c.case_number)} (${esc(c.division)})</div>
       <div><strong>TÍTULO:</strong> ${esc(c.title)}</div>
       <div><strong>ENVOLVIDOS:</strong> ${esc(c.involved_parties || 'N/A')}</div>
-      <div><strong>STATUS:</strong> CONCLUÍDO / JULGADO EM ${esc(new Date(c.concluded_at || c.updated_at).toLocaleDateString('pt-BR'))}</div>
+      <div><strong>RELATOR QUE DEFERIU:</strong> ${esc(c.rapporteur_name || 'Não informado (registro anterior)')}</div>
+      <div><strong>STATUS:</strong> CONCLUÍDO / JULGADO EM ${esc(dateLabel)}</div>
     </div>
     <div class="paper-title">SÍNTESE DO PROCESSO E DESPACHO FINAL DO JUÍZO</div>
-    <div class="paper-body"><strong>I. RELATÓRIO RESUMIDO DOS FATOS</strong>
-${esc(c.description)}
-
-<strong>II. DESPACHO DO JUIZ / PENA DEFERIDA</strong>
-${esc(c.judge_ruling || 'Sentença registrada nos autos.')}</div>
+    <div class="paper-body">
+      <div class="doc-section-heading">I. RELATÓRIO RESUMIDO DOS FATOS</div>
+      ${formatJustifiedBodyHtml(c.description || '')}
+      <div class="doc-spacer"></div>
+      <div class="doc-section-heading">II. SENTENÇA REQUERIDA</div>
+      ${formatJustifiedBodyHtml(c.requested_sentence || 'Não informada (registro anterior).')}
+      <div class="doc-spacer"></div>
+      <div class="doc-section-heading">III. DESPACHO DO JUIZ / PENA DEFERIDA</div>
+      ${formatJustifiedBodyHtml(c.judge_ruling || 'Sentença registrada nos autos.')}
+    </div>
     <div class="paper-scope">
       <strong>REGISTRO PÚBLICO OFICIAL</strong>
-      Documento gerado automaticamente pelo Sistema Integrado de Justiça após conclusão definitiva do processo.
+      <p class="doc-para">Documento gerado automaticamente pelo Sistema Integrado de Justiça após conclusão definitiva do processo.</p>
+    </div>
+    <div class="paper-footer">
+      <div class="paper-date">DATA: ${esc(dateLabel)}</div>
+      <div class="paper-sig">
+        <div class="sig-line"></div>
+        <div class="sig-name">${esc(c.rapporteur_name || 'Relator(a) não informado(a)')}</div>
+        <div class="sig-role">Relator(a) que deferiu a sentença</div>
+      </div>
     </div>
   `;
   openModal('sentenceModal');
@@ -652,7 +714,7 @@ function renderCases() {
   const st = document.getElementById('filterStatus').value;
   const filtered = allCases.filter(c =>
     (!st || c.status === st) &&
-    (`${c.case_number} ${c.title} ${c.involved_parties || ''}`.toLowerCase().includes(q))
+    (`${c.case_number} ${c.title} ${c.involved_parties || ''} ${c.rapporteur_name || ''}`.toLowerCase().includes(q))
   );
 
   const grid = document.getElementById('casesGrid');
@@ -668,6 +730,7 @@ function renderCases() {
       </div>
       <strong>${esc(c.title)}</strong>
       <p class="muted">Envolvidos: ${esc(c.involved_parties || 'N/A')}</p>
+      ${c.status === 'Concluída' ? `<p class="muted"><strong>Relator:</strong> ${esc(c.rapporteur_name || 'Não informado')}</p>` : ''}
       <div class="actions-row" style="margin-top:auto;">
         <button class="btn-primary" type="button" onclick="openCaseDetail('${esc(c.id)}')">Abrir Autos</button>
         ${hasRole('admin') ? `<button class="btn-danger" type="button" onclick="deleteCase('${esc(c.id)}')">Excluir</button>` : ''}
@@ -772,7 +835,9 @@ async function uploadAttachment(caseId, file, sortOrder) {
 
 async function openCaseDetail(caseId, preserveDrafts = false) {
   const prevComment = preserveDrafts ? (document.getElementById('cdCommentText')?.value || '') : '';
-  const prevRuling = preserveDrafts ? (document.getElementById('cdJudgeRuling')?.value || '') : '';
+  const prevReqSent = preserveDrafts ? document.getElementById('cdRequestedSentence')?.value : undefined;
+  const prevRapporteur = preserveDrafts ? document.getElementById('cdRapporteurName')?.value : undefined;
+  const prevRuling = preserveDrafts ? document.getElementById('cdJudgeRuling')?.value : undefined;
 
   activeCaseId = caseId;
   const { data: c } = await sb.from('cases').select('*').eq('id', caseId).single();
@@ -797,7 +862,6 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
     });
   }
 
-  // Monta lista ordenada apenas com imagens para o visualizador ampliado (lightbox)
   activeImageItems = activeCaseAttachments
     .map((a, idx) => ({ ...a, orderNum: idx + 1, signedUrl: signedMap[a.file_path] || '' }))
     .filter(a => a.signedUrl && isImageAttachment(a.file_name, a.file_type));
@@ -807,6 +871,7 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
   const isProsecutor = c.prosecutor_id === currentUser.id;
   const isDefense = hasRole('advogado', 'defensoria') && !isMP && !isProsecutor;
   const canReorder = isMP || (c.status !== 'Concluída' && (c.created_by === currentUser.id || isProsecutor));
+  const missingConclusionFields = c.status === 'Concluída' && (!c.requested_sentence?.trim() || !c.rapporteur_name?.trim() || !c.judge_ruling?.trim());
 
   const prosecutors = allProfiles.filter(p => p.roles.includes('promotor'));
   const defenseUsers = allProfiles.filter(p => p.roles.some(r => ['advogado', 'defensoria'].includes(r)));
@@ -817,7 +882,19 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
       <span class="status-badge status-${statusSlug(c.status)}">${esc(c.status)}</span>
       <span class="muted">Divisão: ${esc(c.division)} | Criado por: ${esc(getProfileName(c.created_by))} | Promotor: ${c.prosecutor_id ? esc(getProfileName(c.prosecutor_id)) : 'Não designado'}</span>
     </div>
-    <p style="white-space:pre-wrap;margin:12px 0;font-size:13.5px;">${esc(c.description)}</p>
+    <p style="white-space:pre-wrap;margin:12px 0;font-size:13.5px;text-align:justify;text-align-last:left;">${esc(c.description)}</p>
+
+    ${c.status === 'Concluída' ? `
+      <div class="detail-section conclusion-summary">
+        <strong>Conclusão do Processo &amp; Decisão Deferida</strong>
+        <p style="margin-top:8px;"><strong>Relator que deferiu:</strong> ${esc(c.rapporteur_name || 'Não informado (registro anterior)')}</p>
+        <strong>Sentença Requerida:</strong>
+        <p>${esc(c.requested_sentence || 'Não informada (registro anterior)')}</p>
+        <strong>Despacho do Juiz / Pena Deferida:</strong>
+        <p>${esc(c.judge_ruling || 'Não informado')}</p>
+        ${missingConclusionFields ? `<div class="conclusion-warning">Este processo foi concluído antes dos novos campos obrigatórios. ${isMP ? 'Complete-os abaixo para regularizar o registro.' : 'Aguardando complementação pelo Ministério Público.'}</div>` : ''}
+      </div>
+    ` : ''}
 
     ${isMP ? `
       <div class="detail-section">
@@ -825,7 +902,7 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
         <div class="row-2" style="margin-top:8px;">
           <div class="field">
             <label>Alterar Status</label>
-            <select id="cdStatus" onchange="updateCaseField('${esc(c.id)}', { status: this.value })">
+            <select id="cdStatus" onchange="onCaseStatusChange('${esc(c.id)}', '${esc(c.status)}', this)">
               ${['Aberta','Em Análise','Denunciada','Concluída'].map(s => `<option value="${s}" ${c.status===s?'selected':''}>${s}</option>`).join('')}
             </select>
           </div>
@@ -946,19 +1023,62 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
     </div>
 
     ${(isMP || isProsecutor) && c.status !== 'Concluída' ? `
-      <div class="detail-section" style="border-color:#166534;">
+      <div class="detail-section conclusion-box" id="conclusionSection">
         <strong>Concluir / Julgar Processo (Publicação Automática na Aba Pública)</strong>
-        <textarea id="cdJudgeRuling" rows="3" style="margin-top:8px;" placeholder="Insira o Despacho do Juiz e a Pena Deferida..."></textarea>
-        <button class="btn-primary" type="button" style="margin-top:8px;" onclick="concludeCase('${esc(c.id)}')">Finalizar Processo e Gerar Sentença Pública</button>
+        <p class="muted" style="margin-bottom:10px;">Os três campos abaixo são obrigatórios para marcar o processo como Concluída.</p>
+        <div class="form-stack">
+          <div class="field">
+            <label for="cdRequestedSentence">Descrição da Sentença Requerida <span class="req-star">*</span></label>
+            <textarea id="cdRequestedSentence" rows="3" required placeholder="Descreva a sentença / pena requerida pela acusação ou promotoria..."></textarea>
+          </div>
+          <div class="field">
+            <label for="cdRapporteurName">Relator que deferiu <span class="req-star">*</span></label>
+            <input type="text" id="cdRapporteurName" required placeholder="Nome completo do relator/juiz que deferiu a sentença" />
+          </div>
+          <div class="field">
+            <label for="cdJudgeRuling">Despacho do Juiz / Pena Deferida <span class="req-star">*</span></label>
+            <textarea id="cdJudgeRuling" rows="3" required placeholder="Insira o Despacho do Juiz e a Pena Deferida..."></textarea>
+          </div>
+          <div>
+            <button class="btn-primary" type="button" onclick="concludeCase('${esc(c.id)}')">Finalizar Processo e Gerar Sentença Pública</button>
+          </div>
+        </div>
+      </div>
+    ` : ''}
+
+    ${isMP && c.status === 'Concluída' ? `
+      <div class="detail-section conclusion-box" id="conclusionSection">
+        <strong>Atualizar / Complementar Dados da Conclusão (Exclusivo MP / Admin)</strong>
+        <div class="form-stack" style="margin-top:8px;">
+          <div class="field">
+            <label for="cdRequestedSentence">Descrição da Sentença Requerida <span class="req-star">*</span></label>
+            <textarea id="cdRequestedSentence" rows="3" required>${esc(c.requested_sentence || '')}</textarea>
+          </div>
+          <div class="field">
+            <label for="cdRapporteurName">Relator que deferiu <span class="req-star">*</span></label>
+            <input type="text" id="cdRapporteurName" required value="${esc(c.rapporteur_name || '')}" />
+          </div>
+          <div class="field">
+            <label for="cdJudgeRuling">Despacho do Juiz / Pena Deferida <span class="req-star">*</span></label>
+            <textarea id="cdJudgeRuling" rows="3" required>${esc(c.judge_ruling || '')}</textarea>
+          </div>
+          <div>
+            <button class="btn-primary" type="button" onclick="saveConclusionUpdate('${esc(c.id)}')">Salvar e Atualizar Sentença Pública</button>
+          </div>
+        </div>
       </div>
     ` : ''}
   `;
 
   if (preserveDrafts) {
     const cmEl = document.getElementById('cdCommentText');
-    const ruEl = document.getElementById('cdJudgeRuling');
+    const reqEl = document.getElementById('cdRequestedSentence');
+    const rapEl = document.getElementById('cdRapporteurName');
+    const rulEl = document.getElementById('cdJudgeRuling');
     if (cmEl && prevComment) cmEl.value = prevComment;
-    if (ruEl && prevRuling) ruEl.value = prevRuling;
+    if (reqEl && prevReqSent !== undefined) reqEl.value = prevReqSent;
+    if (rapEl && prevRapporteur !== undefined) rapEl.value = prevRapporteur;
+    if (rulEl && prevRuling !== undefined) rulEl.value = prevRuling;
   }
 
   openModal('caseDetailModal');
@@ -1031,55 +1151,116 @@ function openSavedDoc(docId) {
   if (!d) return;
   const data = d.doc_data || {};
   const tpl = allTemplates.find(t => t.slug === d.template_slug);
-  const pdfMode = isPdfTemplate(tpl) || d.template_slug === 'apresentacao_denuncia';
+  const isSentenceDoc = d.template_slug === 'sentenca_final';
+  const pdfMode = !isSentenceDoc && (isPdfTemplate(tpl) || d.template_slug === 'apresentacao_denuncia');
 
   const paper = document.getElementById('docViewPaper');
   paper.classList.toggle('paper-pdf-layout', pdfMode);
   paper.style.setProperty('--doc-accent', tpl?.accent_color || '#1b2a4a');
-
   document.getElementById('docViewTitle').textContent = d.doc_title;
-  const bodyContent = data.body || data.judge_ruling || '';
 
-  paper.innerHTML = `
-    <div class="paper-header">
-      <div class="paper-org">${esc(data.org || tpl?.org_name || 'DEPARTAMENTO DE JUSTIÇA')}</div>
-      <div class="paper-unit">${esc(data.unit || tpl?.unit_name || 'AUTOS OFICIAIS')}</div>
-    </div>
-    ${pdfMode ? `
-      <div class="paper-title">${esc(d.doc_title)}</div>
-      <div class="paper-basis">${esc(data.basis || 'ENQUADRAMENTO PENAL E REQUERIMENTO DE PENA')}</div>
-      <div class="paper-meta">
-        <div class="meta-investigated"><strong>INVESTIGADO:</strong> ${esc(data.investigated || activeCaseData?.involved_parties || 'N/A')}</div>
-        <div class="meta-protocol"><strong>PROCESSO:</strong> ${esc(data.protocol || activeCaseData?.case_number || 'N/A')}</div>
-        <div class="meta-target"><strong>LOCAL DO CRIME:</strong> ${esc(data.target || 'Não especificado')}</div>
+  if (isSentenceDoc) {
+    const facts = data.description || activeCaseData?.description || '';
+    const reqSent = data.requested_sentence || activeCaseData?.requested_sentence || 'Não informada (registro anterior).';
+    const ruling = data.judge_ruling || data.body || activeCaseData?.judge_ruling || '';
+    const rapporteur = data.rapporteur_name || activeCaseData?.rapporteur_name || data.sig_name || getProfileName(d.author_id);
+    const dateLabel = data.date || new Date(d.created_at).toLocaleDateString('pt-BR');
+
+    paper.innerHTML = `
+      <div class="paper-header">
+        <div class="paper-org">DEPARTAMENTO DE JUSTIÇA · ESTADO DA FLÓRIDA</div>
+        <div class="paper-unit">DOCUMENTO FINAL CONSOLIDADO — SENTENÇA DEFINTIVA</div>
       </div>
-      <div class="paper-body">${formatPdfBodyHtml(bodyContent)}</div>
-    ` : `
       <div class="paper-meta">
-        <div><strong>PROCESSO / ATO:</strong> ${esc(data.protocol || activeCaseData?.case_number || 'N/A')}</div>
-        <div><strong>INVESTIGADO:</strong> ${esc(data.investigated || activeCaseData?.involved_parties || 'N/A')}</div>
-        <div><strong>LOCAL / FORO:</strong> ${esc(data.target || 'Juízo Competente')}</div>
+        <div><strong>PROCESSO:</strong> ${esc(data.protocol || activeCaseData?.case_number || 'N/A')}</div>
+        <div><strong>ENVOLVIDOS:</strong> ${esc(data.investigated || activeCaseData?.involved_parties || 'N/A')}</div>
+        <div><strong>RELATOR QUE DEFERIU:</strong> ${esc(rapporteur)}</div>
+        <div><strong>DATA:</strong> ${esc(dateLabel)}</div>
       </div>
       <div class="paper-title">${esc(d.doc_title)}</div>
-      <div class="paper-basis">${esc(data.basis || '')}</div>
-      <div class="paper-body">${esc(bodyContent)}</div>
-      ${data.scope ? `<div class="paper-scope"><strong>ALÇADA &amp; OBSERVAÇÃO INSTITUCIONAL</strong><span>${esc(data.scope)}</span></div>` : ''}
-    `}
-    <div class="paper-footer">
-      <div class="paper-date"><span>DATA:</span> ${esc(data.date || new Date(d.created_at).toLocaleDateString('pt-BR'))}</div>
-      <div class="paper-sig">
-        <div class="sig-line"></div>
-        <div class="sig-name">${esc(data.sig_name || getProfileName(d.author_id))}</div>
-        <div class="sig-role">${esc(data.sig_role || (pdfMode ? 'Promotor de Justiça' : ''))}</div>
+      <div class="paper-body">
+        ${facts ? `<div class="doc-section-heading">I. RELATÓRIO RESUMIDO DOS FATOS</div>${formatJustifiedBodyHtml(facts)}<div class="doc-spacer"></div>` : ''}
+        <div class="doc-section-heading">${facts ? 'II' : 'I'}. SENTENÇA REQUERIDA</div>
+        ${formatJustifiedBodyHtml(reqSent)}
+        <div class="doc-spacer"></div>
+        <div class="doc-section-heading">${facts ? 'III' : 'II'}. DESPACHO DO JUIZ / PENA DEFERIDA</div>
+        ${formatJustifiedBodyHtml(ruling)}
       </div>
-    </div>
-  `;
+      <div class="paper-scope">
+        <strong>REGISTRO OFICIAL DOS AUTOS</strong>
+        <p class="doc-para">Documento consolidado vinculado ao processo e disponibilizado no Portal de Transparência.</p>
+      </div>
+      <div class="paper-footer">
+        <div class="paper-date">DATA: ${esc(dateLabel)}</div>
+        <div class="paper-sig">
+          <div class="sig-line"></div>
+          <div class="sig-name">${esc(rapporteur)}</div>
+          <div class="sig-role">Relator(a) que deferiu a sentença</div>
+        </div>
+      </div>
+    `;
+  } else {
+    const bodyContent = data.body || data.judge_ruling || '';
+    paper.innerHTML = `
+      <div class="paper-header">
+        <div class="paper-org">${esc(data.org || tpl?.org_name || 'DEPARTAMENTO DE JUSTIÇA')}</div>
+        <div class="paper-unit">${esc(data.unit || tpl?.unit_name || 'AUTOS OFICIAIS')}</div>
+      </div>
+      ${pdfMode ? `
+        <div class="paper-title">${esc(d.doc_title)}</div>
+        <div class="paper-basis">${esc(data.basis || 'ENQUADRAMENTO PENAL E REQUERIMENTO DE PENA')}</div>
+        <div class="paper-meta">
+          <div class="meta-investigated"><strong>INVESTIGADO:</strong> ${esc(data.investigated || activeCaseData?.involved_parties || 'N/A')}</div>
+          <div class="meta-protocol"><strong>PROCESSO:</strong> ${esc(data.protocol || activeCaseData?.case_number || 'N/A')}</div>
+          <div class="meta-target"><strong>LOCAL DO CRIME:</strong> ${esc(data.target || 'Não especificado')}</div>
+        </div>
+        <div class="paper-body">${formatJustifiedBodyHtml(bodyContent, true)}</div>
+      ` : `
+        <div class="paper-meta">
+          <div><strong>PROCESSO / ATO:</strong> ${esc(data.protocol || activeCaseData?.case_number || 'N/A')}</div>
+          <div><strong>INVESTIGADO:</strong> ${esc(data.investigated || activeCaseData?.involved_parties || 'N/A')}</div>
+          <div><strong>LOCAL / FORO:</strong> ${esc(data.target || 'Juízo Competente')}</div>
+        </div>
+        <div class="paper-title">${esc(d.doc_title)}</div>
+        <div class="paper-basis">${esc(data.basis || '')}</div>
+        <div class="paper-body">${formatJustifiedBodyHtml(bodyContent, false)}</div>
+        ${data.scope ? `<div class="paper-scope"><strong>ALÇADA &amp; OBSERVAÇÃO INSTITUCIONAL</strong><p class="doc-para">${esc(data.scope)}</p></div>` : ''}
+      `}
+      <div class="paper-footer">
+        <div class="paper-date"><span>DATA:</span> ${esc(data.date || new Date(d.created_at).toLocaleDateString('pt-BR'))}</div>
+        <div class="paper-sig">
+          <div class="sig-line"></div>
+          <div class="sig-name">${esc(data.sig_name || getProfileName(d.author_id))}</div>
+          <div class="sig-role">${esc(data.sig_role || (pdfMode ? 'Promotor de Justiça' : ''))}</div>
+        </div>
+      </div>
+    `;
+  }
   openModal('docViewModal');
   updatePaperScales();
 }
 
+async function onCaseStatusChange(caseId, previousStatus, selectEl) {
+  const nextStatus = selectEl.value;
+  if (nextStatus === 'Concluída' && previousStatus !== 'Concluída') {
+    selectEl.value = previousStatus;
+    const reqEl = document.getElementById('cdRequestedSentence');
+    if (reqEl) {
+      reqEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      reqEl.focus();
+    }
+    alert('Para marcar o processo como Concluída, preencha obrigatoriamente a Sentença Requerida, o Relator que deferiu e o Despacho do Juiz / Pena Deferida na seção de conclusão abaixo.');
+    return;
+  }
+  await updateCaseField(caseId, { status: nextStatus });
+}
+
 async function updateCaseField(caseId, fields) {
-  await sb.from('cases').update({ ...fields, updated_at: new Date().toISOString() }).eq('id', caseId);
+  const { error } = await sb.from('cases').update({ ...fields, updated_at: new Date().toISOString() }).eq('id', caseId);
+  if (error) {
+    alert('Não foi possível atualizar o processo: ' + error.message);
+    if (activeCaseId === caseId) await openCaseDetail(caseId, true);
+  }
 }
 
 async function assignProsecutor(caseId, prosecutorId) {
@@ -1191,32 +1372,57 @@ async function postComment(caseId, type) {
 }
 
 async function concludeCase(caseId) {
-  const ruling = document.getElementById('cdJudgeRuling').value.trim();
-  if (!ruling) return alert('Insira o Despacho do Juiz / Pena Deferida antes de concluir.');
+  const validated = validateConclusionFields(
+    document.getElementById('cdRequestedSentence'),
+    document.getElementById('cdRapporteurName'),
+    document.getElementById('cdJudgeRuling')
+  );
+  if (!validated) return;
+
+  const { requestedSentence, rapporteurName, judgeRuling } = validated;
+  const concludedAt = new Date().toISOString();
 
   const { error } = await sb.from('cases').update({
     status: 'Concluída',
-    judge_ruling: ruling,
-    concluded_at: new Date().toISOString()
+    requested_sentence: requestedSentence,
+    rapporteur_name: rapporteurName,
+    judge_ruling: judgeRuling,
+    concluded_at: concludedAt,
+    updated_at: concludedAt
   }).eq('id', caseId);
-  if (error) return alert('Erro ao concluir processo: ' + error.message);
 
-  await sb.from('case_documents').insert({
+  if (error) {
+    return alert(
+      error.message.includes('requested_sentence') || error.message.includes('rapporteur_name')
+        ? 'Execute primeiro o script SQL atualizado no Supabase para criar os campos de Sentença Requerida e Relator.'
+        : 'Erro ao concluir processo: ' + error.message
+    );
+  }
+
+  const c = activeCaseData;
+  const { error: docErr } = await sb.from('case_documents').insert({
     case_id: caseId,
     template_slug: 'sentenca_final',
     author_id: currentUser.id,
     doc_title: 'Sentença Final Consolidada',
     doc_data: {
-      judge_ruling: ruling,
-      body: ruling,
-      sig_name: currentProfile.full_name,
-      sig_role: currentProfile.roles.map(roleLabel).join(' / '),
-      date: new Date().toLocaleDateString('pt-BR')
+      protocol: c?.case_number || '',
+      investigated: c?.involved_parties || '',
+      description: c?.description || '',
+      requested_sentence: requestedSentence,
+      rapporteur_name: rapporteurName,
+      judge_ruling: judgeRuling,
+      body: judgeRuling,
+      sig_name: rapporteurName,
+      sig_role: 'Relator(a) que deferiu a sentença',
+      date: new Date(concludedAt).toLocaleDateString('pt-BR')
     },
     is_public_sentence: true
   });
+  if (docErr) {
+    alert('Processo concluído, mas falhou ao registrar o documento consolidado: ' + docErr.message);
+  }
 
-  const c = activeCaseData;
   const { data: defRows } = await sb.from('case_defense').select('user_id').eq('case_id', caseId);
   const recipients = new Set();
   if (c?.created_by) recipients.add(c.created_by);
@@ -1225,11 +1431,73 @@ async function concludeCase(caseId) {
   allProfiles.filter(p => p.roles.some(r => MP_ROLES.includes(r))).forEach(p => recipients.add(p.id));
 
   for (const uid of recipients) {
-    await sendNotification(uid, caseId, 'Processo Concluído / Julgado', `O caso ${c?.case_number || ''} foi concluído e publicado no Portal de Transparência.`);
+    await sendNotification(
+      uid,
+      caseId,
+      'Processo Concluído / Julgado',
+      `O caso ${c?.case_number || ''} foi concluído (Relator: ${rapporteurName}) e publicado no Portal de Transparência.`
+    );
   }
 
   alert('Processo concluído e publicado automaticamente na Aba Pública!');
   closeModal('caseDetailModal');
+  await Promise.all([loadPublicCases(), loadCases()]);
+}
+
+async function saveConclusionUpdate(caseId) {
+  const validated = validateConclusionFields(
+    document.getElementById('cdRequestedSentence'),
+    document.getElementById('cdRapporteurName'),
+    document.getElementById('cdJudgeRuling')
+  );
+  if (!validated) return;
+
+  const { requestedSentence, rapporteurName, judgeRuling } = validated;
+  const nowIso = new Date().toISOString();
+
+  const { error } = await sb.from('cases').update({
+    requested_sentence: requestedSentence,
+    rapporteur_name: rapporteurName,
+    judge_ruling: judgeRuling,
+    updated_at: nowIso
+  }).eq('id', caseId);
+
+  if (error) return alert('Erro ao atualizar dados da conclusão: ' + error.message);
+
+  const c = activeCaseData;
+  const docPayload = {
+    protocol: c?.case_number || '',
+    investigated: c?.involved_parties || '',
+    description: c?.description || '',
+    requested_sentence: requestedSentence,
+    rapporteur_name: rapporteurName,
+    judge_ruling: judgeRuling,
+    body: judgeRuling,
+    sig_name: rapporteurName,
+    sig_role: 'Relator(a) que deferiu a sentença',
+    date: new Date(c?.concluded_at || nowIso).toLocaleDateString('pt-BR')
+  };
+
+  const existingDoc = activeCaseDocs.find(d => d.template_slug === 'sentenca_final');
+  if (existingDoc) {
+    const { error: uErr } = await sb.from('case_documents')
+      .update({ doc_data: docPayload, is_public_sentence: true })
+      .eq('id', existingDoc.id);
+    if (uErr) return alert('Dados do caso salvos, mas falhou ao atualizar a sentença consolidada: ' + uErr.message);
+  } else {
+    const { error: iErr } = await sb.from('case_documents').insert({
+      case_id: caseId,
+      template_slug: 'sentenca_final',
+      author_id: currentUser.id,
+      doc_title: 'Sentença Final Consolidada',
+      doc_data: docPayload,
+      is_public_sentence: true
+    });
+    if (iErr) return alert('Dados do caso salvos, mas falhou ao gerar a sentença consolidada: ' + iErr.message);
+  }
+
+  alert('Dados da sentença e relator atualizados!');
+  await Promise.all([loadPublicCases(), loadCases(), openCaseDetail(caseId, false)]);
 }
 
 async function deleteCase(caseId) {
@@ -1359,8 +1627,7 @@ function renderDocPreview() {
 
   const bodyEl = document.getElementById('pBody');
   const rawBody = document.getElementById('fBody').value;
-  if (pdfMode) bodyEl.innerHTML = formatPdfBodyHtml(rawBody);
-  else bodyEl.textContent = rawBody;
+  bodyEl.innerHTML = formatJustifiedBodyHtml(rawBody, pdfMode);
 
   document.getElementById('pScope').textContent = document.getElementById('fScope').value;
   document.getElementById('pSigName').textContent = document.getElementById('fSigName').value;
