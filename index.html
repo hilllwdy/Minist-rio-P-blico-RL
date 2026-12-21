@@ -7,6 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=Source+Serif+4:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="icon" id="siteFavicon" href="data:," />
   <link rel="stylesheet" href="style.css" />
 
   <!-- Supabase JS v2 + Exportação PDF/JPG -->
@@ -20,14 +21,20 @@
   <header class="topbar">
     <div class="topbar-main">
       <div class="brand">
-        <div class="brand-crest" aria-hidden="true">⚖️</div>
+        <div class="brand-crest" id="brandCrest" aria-hidden="true">⚖️</div>
+        <img class="brand-logo hidden" id="brandLogo" alt="Logotipo do site" crossorigin="anonymous" />
         <div class="brand-text">
-          <h1>DEPARTAMENTO DE JUSTIÇA &amp; MINISTÉRIO PÚBLICO</h1>
-          <span class="brand-sub">Portal Integrado de Investigações, Autos e Transparência</span>
+          <h1 id="brandTitle">DEPARTAMENTO DE JUSTIÇA &amp; MINISTÉRIO PÚBLICO</h1>
+          <span class="brand-sub" id="brandSub">Portal Integrado de Investigações, Autos e Transparência</span>
         </div>
       </div>
 
       <div class="topbar-right">
+        <div class="clock-badge" id="brasiliaClock" title="Horário oficial de Brasília (GMT-3)" aria-live="off">
+          <span class="clock-label">Brasília</span>
+          <span class="clock-time" id="clockTime">--:--:--</span>
+          <span class="clock-date hide-xs" id="clockDate"></span>
+        </div>
         <button class="btn-light preview-trigger" id="btnMobilePreview" type="button" onclick="openMobilePreview()" title="Simular visualização no celular">
           📱 <span class="hide-xs">Preview Mobile</span>
         </button>
@@ -51,6 +58,7 @@
       <button class="tab-btn mp-only hidden" type="button" data-tab="templates">Editor de Modelos</button>
       <button class="tab-btn mp-only hidden" type="button" data-tab="audit">Auditoria (Logs)</button>
       <button class="tab-btn admin-only hidden" type="button" data-tab="admin">Administração &amp; Whitelist</button>
+      <button class="tab-btn admin-only hidden" type="button" data-tab="design">Design do Site</button>
     </nav>
   </header>
 
@@ -143,10 +151,6 @@
             <label for="fBody">Corpo do Documento (editável)</label>
             <textarea id="fBody" rows="12" oninput="renderDocPreview()"></textarea>
           </div>
-          <div class="field">
-            <label for="fScope">Nota de Alçada / Rodapé Institucional</label>
-            <textarea id="fScope" rows="2" oninput="renderDocPreview()"></textarea>
-          </div>
           <div class="row-2">
             <div class="field">
               <label for="fSigName">Autoridade Signatária</label>
@@ -167,6 +171,7 @@
           <div class="paper-scale-box" id="docPaperScaleBox">
             <article id="docPaper" class="a4-paper">
               <div class="paper-header">
+                <img class="paper-logo hidden" id="pLogo" alt="" crossorigin="anonymous" />
                 <div class="paper-org" id="pOrg"></div>
                 <div class="paper-unit" id="pUnit"></div>
               </div>
@@ -178,10 +183,6 @@
               <div class="paper-title" id="pTitle"></div>
               <div class="paper-basis" id="pBasis"></div>
               <div class="paper-body" id="pBody"></div>
-              <div class="paper-scope" id="pScopeBox">
-                <strong>ALÇADA &amp; OBSERVAÇÃO INSTITUCIONAL</strong>
-                <span id="pScope"></span>
-              </div>
               <div class="paper-footer">
                 <div class="paper-date"><span id="pDateLabel">DATA:</span> <span id="pDate"></span></div>
                 <div class="paper-sig">
@@ -248,8 +249,8 @@
             </div>
             <div class="row-2">
               <div class="field">
-                <label for="wlBadge">Matrícula / ID</label>
-                <input type="text" id="wlBadge" required placeholder="Ex: FBI-CID-01" />
+                <label for="wlBadge">Matrícula / ID (gerada automaticamente)</label>
+                <input type="text" id="wlBadge" readonly placeholder="Selecione o cargo para gerar" />
               </div>
               <div class="field">
                 <label for="wlDivision">Divisão / Órgão</label>
@@ -260,7 +261,8 @@
               <label>Cargos Permitidos (selecione um ou mais)</label>
               <div class="checkbox-grid" id="wlRolesChecks"></div>
             </div>
-            <button type="submit" class="btn-primary">Adicionar à Whitelist</button>
+            <button type="submit" class="btn-primary" id="btnAddWhitelist">Adicionar à Whitelist</button>
+            <div id="wlBadgeNotice" class="badge-notice hidden"></div>
           </form>
           <hr class="sep" />
           <h4>Registros na Whitelist</h4>
@@ -270,6 +272,81 @@
         <div class="card">
           <h3>Usuários Cadastrados &amp; Gestão Dinâmica de Cargos</h3>
           <div id="usersTable" class="mini-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ABA 7: DESIGN DO SITE (EXCLUSIVO DONA) -->
+    <section id="tab-design" class="tab-panel hidden">
+      <div class="panel-header">
+        <div>
+          <h2>Design do Site</h2>
+          <p class="muted">As mudanças aparecem ao vivo no cabeçalho acima e só são gravadas para todos ao clicar em Salvar Design.</p>
+        </div>
+        <div class="actions-row">
+          <button class="btn-secondary" type="button" onclick="resetSiteDesign()">Restaurar padrão</button>
+          <button class="btn-primary" type="button" id="btnSaveDesign" onclick="saveSiteDesign()">Salvar Design</button>
+        </div>
+      </div>
+
+      <div class="admin-grid">
+        <div class="card form-stack">
+          <h3>Identidade &amp; Brasão</h3>
+          <div class="field">
+            <label for="dsTitle">Nome do site (cabeçalho)</label>
+            <input type="text" id="dsTitle" maxlength="120" oninput="onDesignInput()" />
+          </div>
+          <div class="field">
+            <label for="dsSubtitle">Subtítulo</label>
+            <input type="text" id="dsSubtitle" maxlength="160" oninput="onDesignInput()" />
+          </div>
+          <div class="row-2">
+            <div class="field">
+              <label for="dsEmoji">Ícone (emoji) — usado se não houver logo</label>
+              <input type="text" id="dsEmoji" maxlength="8" oninput="onDesignInput()" />
+            </div>
+            <div class="field">
+              <label for="dsLogoHeight">Altura do logo/brasão: <span id="dsLogoHeightLabel">40</span> px</label>
+              <input type="range" id="dsLogoHeight" min="24" max="96" step="2" value="40" oninput="onDesignInput()" />
+            </div>
+          </div>
+          <div class="field">
+            <label for="dsLogoFile">Logo / Brasão (PNG, JPG, WEBP ou SVG — até 2 MB)</label>
+            <input type="file" id="dsLogoFile" accept="image/png,image/jpeg,image/webp,image/svg+xml,.png,.jpg,.jpeg,.webp,.svg" onchange="onDesignLogoSelected(this)" />
+            <div class="actions-row" style="margin-top:6px;">
+              <button class="btn-secondary btn-sm" type="button" onclick="removeDesignLogo()">Remover logo</button>
+              <span class="muted" id="dsLogoStatus"></span>
+            </div>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;font-weight:500;">
+            <input type="checkbox" id="dsShowLogoDocs" style="width:auto;" onchange="onDesignInput()" />
+            Exibir o logo/brasão no cabeçalho dos documentos (PDF/JPG)
+          </label>
+        </div>
+
+        <div class="card form-stack">
+          <h3>Cores</h3>
+          <p class="muted">Use tons escuros na cor principal para manter o texto branco do cabeçalho legível.</p>
+          <div class="row-2">
+            <div class="field">
+              <label for="dsAccent">Cor principal (cabeçalho)</label>
+              <input type="color" id="dsAccent" oninput="onDesignInput()" />
+            </div>
+            <div class="field">
+              <label for="dsAccentLight">Cor principal clara</label>
+              <input type="color" id="dsAccentLight" oninput="onDesignInput()" />
+            </div>
+          </div>
+          <div class="row-2">
+            <div class="field">
+              <label for="dsGold">Cor de destaque (botões)</label>
+              <input type="color" id="dsGold" oninput="onDesignInput()" />
+            </div>
+            <div class="field">
+              <label for="dsBg">Cor de fundo do site</label>
+              <input type="color" id="dsBg" oninput="onDesignInput()" />
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -451,6 +528,56 @@
         <button class="close-btn" type="button" onclick="closeModal('caseDetailModal')">&times;</button>
       </div>
       <div id="caseDetailBody"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: EDITAR INVESTIGAÇÃO -->
+  <div class="modal hidden" id="editCaseModal" onclick="onModalBackdropClick(event, 'editCaseModal')">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="ecHeading">Editar Investigação</h3>
+        <button class="close-btn" type="button" onclick="closeModal('editCaseModal')">&times;</button>
+      </div>
+      <form id="editCaseForm" onsubmit="saveCaseEdit(event)" class="form-stack">
+        <input type="hidden" id="ecId" />
+        <div class="row-2">
+          <div class="field">
+            <label for="ecNumber">Número do Caso</label>
+            <input type="text" id="ecNumber" required />
+          </div>
+          <div class="field">
+            <label for="ecDivision">Divisão</label>
+            <select id="ecDivision" required>
+              <option value="CID">FBI - CID</option>
+              <option value="HRT">FBI - HRT</option>
+              <option value="MED">FBI - MED</option>
+              <option value="MP">Ministério Público</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="ecTitle">Título da Investigação</label>
+          <input type="text" id="ecTitle" required />
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label for="ecInvolved">Envolvidos / Investigados</label>
+            <input type="text" id="ecInvolved" />
+          </div>
+          <div class="field">
+            <label for="ecDate">Data dos Fatos</label>
+            <input type="date" id="ecDate" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="ecDesc">Relatório / Descrição</label>
+          <textarea id="ecDesc" rows="7" required></textarea>
+        </div>
+        <div class="actions-row">
+          <button type="submit" id="btnSaveCaseEdit" class="btn-primary">Salvar Alterações</button>
+          <button type="button" class="btn-secondary" onclick="closeModal('editCaseModal')">Cancelar</button>
+        </div>
+      </form>
     </div>
   </div>
 
