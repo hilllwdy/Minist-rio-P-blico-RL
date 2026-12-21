@@ -861,3 +861,51 @@ hr.sep { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
   .a4-paper { transform: none !important; box-shadow: none; border: none; width: 100%; }
   .paper-body, .doc-para { text-align: justify !important; text-align-last: left !important; }
 }
+/* ============================================================================
+   RELÓGIO DE BRASÍLIA, LOGO/BRASÃO, DESIGN DO SITE E MATRÍCULA AUTOMÁTICA
+   ============================================================================ */
+.brand-logo { display: block; width: auto; max-width: 160px; object-fit: contain; flex-shrink: 0; }
+
+.clock-badge {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11.5px;
+  background: rgba(255,255,255,0.14);
+  padding: 6px 10px;
+  border-radius: 6px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.clock-label { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #cbd5e1; }
+.clock-time { font-weight: 700; font-size: 13px; letter-spacing: 0.03em; }
+.clock-date { color: #e2e8f0; text-transform: capitalize; }
+
+.paper-logo { display: block; margin: 0 auto 8px; width: auto; max-width: 160px; object-fit: contain; }
+.a4-paper.paper-pdf-layout .paper-logo { margin: 0; }
+
+input[type="color"] { padding: 2px; height: 38px; cursor: pointer; }
+input[type="range"] { padding: 0; }
+
+.badge-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  background: #e2e8f0;
+  color: var(--accent);
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.badge-notice {
+  font-size: 12.5px;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  color: #166534;
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+#wlBadge[readonly] { background: #f1f5f9; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 600; }
+
+@media (max-width: 680px) {
+  .clock-badge { padding: 5px 8px; }
+  .brand-logo { max-width: 110px; }
+}
