@@ -109,7 +109,7 @@
         <div class="actions-row">
           <button class="btn-secondary" type="button" onclick="saveDocDraft()">Salvar Rascunho</button>
           <button class="btn-secondary" type="button" onclick="loadDocDraft()">Carregar Rascunho</button>
-          <button class="btn-secondary" type="button" onclick="saveDocToSystem()">Salvar no Processo</button>
+          <button class="btn-secondary" type="button" id="btnSaveDocToSystem" onclick="saveDocToSystem()">Salvar no Processo</button>
           <button class="btn-secondary" type="button" onclick="exportPaperJPG('docPaper')">Exportar JPG</button>
           <button class="btn-primary" type="button" onclick="exportPaperPDF('docPaper')">Exportar PDF (A4)</button>
         </div>
@@ -117,6 +117,10 @@
 
       <div class="doc-workspace">
         <aside class="doc-controls">
+          <div class="edit-banner hidden" id="docEditBanner">
+            <span id="docEditBannerText"></span>
+            <button class="btn-secondary btn-sm" type="button" onclick="cancelDocEdit()">Cancelar edição</button>
+          </div>
           <div class="field">
             <label for="docTemplateSelect">Modelo de Documento</label>
             <select id="docTemplateSelect" onchange="loadSelectedTemplate()"></select>
@@ -195,6 +199,25 @@
           </div>
         </div>
       </div>
+
+      <div class="card doc-library" id="docLibrary">
+        <div class="panel-header">
+          <div>
+            <h3 style="margin:0;">Biblioteca de Documentos</h3>
+            <p class="muted">Documentos já vinculados a processos e rascunhos ainda sem processo. Visualize, edite ou remova.</p>
+          </div>
+          <button class="btn-secondary btn-sm" type="button" onclick="loadDocLibrary()">Atualizar</button>
+        </div>
+        <div class="filters-bar">
+          <input type="text" id="docLibSearch" placeholder="Buscar por título, processo ou autor..." oninput="renderDocLibrary()" />
+          <select id="docLibFilter" onchange="renderDocLibrary()">
+            <option value="">Todos</option>
+            <option value="saved">Vinculados a processos</option>
+            <option value="draft">Rascunhos (sem processo)</option>
+          </select>
+        </div>
+        <div id="docLibraryList" class="mini-list"></div>
+      </div>
     </section>
 
     <!-- ABA 4: EDITOR DE MODELOS (MP / DONA) -->
@@ -222,6 +245,7 @@
           <option value="">Todas as áreas</option>
           <option value="cases">Processos</option>
           <option value="case_defense">Defesa</option>
+          <option value="case_documents">Documentos</option>
           <option value="document_templates">Modelos</option>
           <option value="profiles">Cargos / Perfis</option>
           <option value="whitelist">Whitelist</option>
@@ -606,6 +630,7 @@
       <div class="modal-header">
         <h3 id="docViewTitle">Documento do Processo</h3>
         <div class="actions-row">
+          <button class="btn-secondary hidden" type="button" id="btnDocViewEdit" onclick="editFromViewer()">✏️ Editar</button>
           <button class="btn-secondary" type="button" onclick="exportPaperJPG('docViewPaper')">Exportar JPG</button>
           <button class="btn-primary" type="button" onclick="exportPaperPDF('docViewPaper')">Exportar PDF (A4)</button>
           <button class="close-btn" type="button" onclick="closeModal('docViewModal')">&times;</button>
