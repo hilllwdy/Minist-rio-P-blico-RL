@@ -198,6 +198,9 @@ window.addEventListener('DOMContentLoaded', async () => {
   }
 
   initRoleSelects();
+  applyCachedSiteSettings();
+  startBrasiliaClock();
+  setupWhitelistBadgeAuto();
   setupTabs();
   setupNewCaseDropzone();
   updatePaperScales();
@@ -209,6 +212,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   });
   document.addEventListener('keydown', handleKeyShortcuts);
 
+  await loadSiteSettings();
   await loadPublicCases();
 
   const { data: { session } } = await sb.auth.getSession();
@@ -238,7 +242,7 @@ function handleKeyShortcuts(e) {
   if (e.key !== 'Escape') return;
   if (!document.getElementById('notifOverlay').classList.contains('hidden')) return closeNotifModal();
   if (!document.getElementById('mobilePreviewOverlay').classList.contains('hidden')) return closeMobilePreview();
-  for (const id of ['docViewModal', 'sentenceModal', 'caseDetailModal', 'newCaseModal', 'authModal']) {
+  for (const id of ['docViewModal', 'sentenceModal', 'editCaseModal', 'caseDetailModal', 'newCaseModal', 'authModal']) {
     const el = document.getElementById(id);
     if (el && !el.classList.contains('hidden')) return closeModal(id);
   }
@@ -388,6 +392,9 @@ function setupRealtime() {
       } else if (hasRole('admin')) {
         loadAdminPanel();
       }
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'site_settings' }, () => {
+      loadSiteSettings();
     })
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'audit_logs' }, () => {
       if (currentUser && hasRole(...MP_ROLES)) loadAuditLogs();
@@ -653,6 +660,7 @@ async function openPublicSentence(caseId) {
   paper.style.setProperty('--doc-accent', '#1b2a4a');
   paper.innerHTML = `
     <div class="paper-header">
+      ${paperLogoHtml()}
       <div class="paper-org">DEPARTAMENTO DE JUSTIÇA · ESTADO DA FLÓRIDA</div>
       <div class="paper-unit">DOCUMENTO FINAL CONSOLIDADO — TRANSPARÊNCIA PÚBLICA</div>
     </div>
@@ -733,6 +741,7 @@ function renderCases() {
       ${c.status === 'Concluída' ? `<p class="muted"><strong>Relator:</strong> ${esc(c.rapporteur_name || 'Não informado')}</p>` : ''}
       <div class="actions-row" style="margin-top:auto;">
         <button class="btn-primary" type="button" onclick="openCaseDetail('${esc(c.id)}')">Abrir Autos</button>
+        ${canEditCaseData(c) ? `<button class="btn-secondary" type="button" onclick="openEditCase('${esc(c.id)}')">✏️ Editar</button>` : ''}
         ${hasRole('admin') ? `<button class="btn-danger" type="button" onclick="deleteCase('${esc(c.id)}')">Excluir</button>` : ''}
       </div>
     </div>
@@ -870,6 +879,7 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
   const isAdmin = hasRole('admin');
   const isProsecutor = c.prosecutor_id === currentUser.id;
   const isDefense = hasRole('advogado', 'defensoria') && !isMP && !isProsecutor;
+  const canEditCase = canEditCaseData(c);
   const canReorder = isMP || (c.status !== 'Concluída' && (c.created_by === currentUser.id || isProsecutor));
   const missingConclusionFields = c.status === 'Concluída' && (!c.requested_sentence?.trim() || !c.rapporteur_name?.trim() || !c.judge_ruling?.trim());
 
@@ -882,6 +892,7 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
       <span class="status-badge status-${statusSlug(c.status)}">${esc(c.status)}</span>
       <span class="muted">Divisão: ${esc(c.division)} | Criado por: ${esc(getProfileName(c.created_by))} | Promotor: ${c.prosecutor_id ? esc(getProfileName(c.prosecutor_id)) : 'Não designado'}</span>
     </div>
+    ${canEditCase ? `<div class="actions-row" style="margin-top:10px;"><button class="btn-secondary" type="button" onclick="openEditCase('${esc(c.id)}')">✏️ Editar Dados da Investigação</button></div>` : ''}
     <p style="white-space:pre-wrap;margin:12px 0;font-size:13.5px;text-align:justify;text-align-last:left;">${esc(c.description)}</p>
 
     ${c.status === 'Concluída' ? `
@@ -1168,8 +1179,9 @@ function openSavedDoc(docId) {
 
     paper.innerHTML = `
       <div class="paper-header">
+      ${paperLogoHtml()}
         <div class="paper-org">DEPARTAMENTO DE JUSTIÇA · ESTADO DA FLÓRIDA</div>
-        <div class="paper-unit">DOCUMENTO FINAL CONSOLIDADO — SENTENÇA DEFINITIVA</div>
+        <div class="paper-unit">DOCUMENTO FINAL CONSOLIDADO — SENTENÇA DEFINTIVA</div>
       </div>
       <div class="paper-meta">
         <div><strong>PROCESSO:</strong> ${esc(data.protocol || activeCaseData?.case_number || 'N/A')}</div>
@@ -1203,6 +1215,7 @@ function openSavedDoc(docId) {
     const bodyContent = data.body || data.judge_ruling || '';
     paper.innerHTML = `
       <div class="paper-header">
+      ${paperLogoHtml()}
         <div class="paper-org">${esc(data.org || tpl?.org_name || 'DEPARTAMENTO DE JUSTIÇA')}</div>
         <div class="paper-unit">${esc(data.unit || tpl?.unit_name || 'AUTOS OFICIAIS')}</div>
       </div>
@@ -1224,7 +1237,6 @@ function openSavedDoc(docId) {
         <div class="paper-title">${esc(d.doc_title)}</div>
         <div class="paper-basis">${esc(data.basis || '')}</div>
         <div class="paper-body">${formatJustifiedBodyHtml(bodyContent, false)}</div>
-        ${data.scope ? `<div class="paper-scope"><strong>ALÇADA &amp; OBSERVAÇÃO INSTITUCIONAL</strong><p class="doc-para">${esc(data.scope)}</p></div>` : ''}
       `}
       <div class="paper-footer">
         <div class="paper-date"><span>DATA:</span> ${esc(data.date || new Date(d.created_at).toLocaleDateString('pt-BR'))}</div>
@@ -1598,7 +1610,6 @@ function loadSelectedTemplate() {
   document.getElementById('fBasis').value = t.basis_default || '';
   document.getElementById('fTitle').value = t.title || '';
   document.getElementById('fBody').value = t.body_template || '';
-  document.getElementById('fScope').value = t.scope_default || '';
   document.getElementById('fSigName').value = currentProfile?.full_name || '';
   document.getElementById('fSigRole').value = defaultRoleTitleForTemplate(t);
   document.getElementById('fDate').value = new Date().toLocaleDateString('pt-BR');
@@ -1629,7 +1640,6 @@ function renderDocPreview() {
   const rawBody = document.getElementById('fBody').value;
   bodyEl.innerHTML = formatJustifiedBodyHtml(rawBody, pdfMode);
 
-  document.getElementById('pScope').textContent = document.getElementById('fScope').value;
   document.getElementById('pSigName').textContent = document.getElementById('fSigName').value;
   document.getElementById('pSigRole').textContent = document.getElementById('fSigRole').value;
   document.getElementById('pDate').textContent = document.getElementById('fDate').value;
@@ -1645,7 +1655,6 @@ function saveDocDraft() {
     basis: document.getElementById('fBasis').value,
     title: document.getElementById('fTitle').value,
     body: document.getElementById('fBody').value,
-    scope: document.getElementById('fScope').value,
     sigName: document.getElementById('fSigName').value,
     sigRole: document.getElementById('fSigRole').value,
     date: document.getElementById('fDate').value
@@ -1665,7 +1674,6 @@ function loadDocDraft() {
   document.getElementById('fBasis').value = d.basis || '';
   document.getElementById('fTitle').value = d.title || '';
   document.getElementById('fBody').value = d.body || '';
-  document.getElementById('fScope').value = d.scope || '';
   document.getElementById('fSigName').value = d.sigName || '';
   document.getElementById('fSigRole').value = d.sigRole || '';
   document.getElementById('fDate').value = d.date || '';
@@ -1690,7 +1698,6 @@ async function saveDocToSystem() {
       target: document.getElementById('fTarget').value,
       basis: document.getElementById('fBasis').value,
       body: document.getElementById('fBody').value,
-      scope: document.getElementById('fScope').value,
       sig_name: document.getElementById('fSigName').value,
       sig_role: document.getElementById('fSigRole').value,
       date: document.getElementById('fDate').value
@@ -1710,6 +1717,21 @@ async function saveTemplateBase(id) {
   alert('Modelo atualizado!');
 }
 
+// Folha A4 (mm): a 1ª página usa o cabeçalho do próprio documento; nas seguintes
+// reserva-se um espaço superior (cabeçalho corrente) e um rodapé (numeração).
+const A4_MM = { w: 210, h: 297 };
+const A4_LAYOUT_MM = { nextTop: 18, bottom: 14 };
+
+function paperBackgroundHex(elementId) {
+  return document.getElementById(elementId)?.classList.contains('paper-pdf-layout') ? '#ffffff' : '#fdfcfa';
+}
+
+function hexToRgb(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
+  const n = m ? parseInt(m[1], 16) : 0xffffff;
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
 async function capturePaperCanvas(elementId) {
   const src = document.getElementById(elementId);
   const clone = src.cloneNode(true);
@@ -1723,38 +1745,122 @@ async function capturePaperCanvas(elementId) {
   clone.style.margin = '0';
   clone.style.boxShadow = 'none';
   document.body.appendChild(clone);
-  const bg = clone.classList.contains('paper-pdf-layout') ? '#ffffff' : '#fdfcfa';
+  // Evita estourar o limite de altura de canvas dos navegadores em documentos muito longos.
+  const scale = (src.offsetHeight * 2 > 30000) ? 1.4 : 2;
   try {
-    return await html2canvas(clone, { scale: 2, backgroundColor: bg, useCORS: true, width: 794 });
+    return await html2canvas(clone, { scale, backgroundColor: paperBackgroundHex(elementId), useCORS: true, width: 794 });
   } finally {
     document.body.removeChild(clone);
   }
 }
 
-async function exportPaperJPG(elementId) {
+// Divide a captura em folhas A4. A quebra sempre ocorre numa linha em branco
+// (entre linhas de texto), nunca no meio de uma linha.
+function sliceCanvasIntoA4Pages(canvas, bgHex, headerLabel) {
+  const W = canvas.width;
+  const H = canvas.height;
+  const pxPerMm = W / A4_MM.w;
+  const pageH = Math.round(A4_MM.h * pxPerMm);
+  const nextTop = Math.round(A4_LAYOUT_MM.nextTop * pxPerMm);
+  const bottom = Math.round(A4_LAYOUT_MM.bottom * pxPerMm);
+
+  const data = canvas.getContext('2d').getImageData(0, 0, W, H).data;
+  const [br, bg, bb] = hexToRgb(bgHex);
+  const inset = Math.round(W * 0.03); // ignora a borda lateral do papel
+  const tolerance = 30;
+  const isBlankRow = y => {
+    if (y < 0 || y >= H) return true;
+    const base = y * W * 4;
+    for (let x = inset; x < W - inset; x++) {
+      const i = base + x * 4;
+      if (Math.abs(data[i] - br) + Math.abs(data[i + 1] - bg) + Math.abs(data[i + 2] - bb) > tolerance) return false;
+    }
+    return true;
+  };
+
+  const ranges = [];
+  let y = 0;
+  while (y < H) {
+    const first = ranges.length === 0;
+    const top = first ? 0 : nextTop;
+    const avail = pageH - top - bottom;
+    let end = Math.min(H, y + avail);
+    if (end < H) {
+      const minEnd = y + Math.floor(avail * 0.55);
+      for (let r = end; r > minEnd; r--) {
+        if (isBlankRow(r)) { end = r; break; }
+      }
+    }
+    ranges.push({ y0: y, y1: end, top });
+    y = end;
+    while (y < H && isBlankRow(y)) y++; // descarta o vazio no início da próxima folha
+  }
+
+  const total = ranges.length;
+  const fontPx = Math.round(pxPerMm * 3.1);
+  return ranges.map((rg, idx) => {
+    const pc = document.createElement('canvas');
+    pc.width = W;
+    pc.height = pageH;
+    const ctx = pc.getContext('2d');
+    ctx.fillStyle = bgHex;
+    ctx.fillRect(0, 0, W, pageH);
+    ctx.drawImage(canvas, 0, rg.y0, W, rg.y1 - rg.y0, 0, rg.top, W, rg.y1 - rg.y0);
+
+    ctx.fillStyle = '#6b7280';
+    ctx.font = `${fontPx}px Inter, Arial, sans-serif`;
+    ctx.textBaseline = 'middle';
+    const sideMargin = Math.round(14 * pxPerMm);
+    if (idx > 0) {
+      const hy = Math.round(nextTop * 0.5);
+      ctx.textAlign = 'left';
+      ctx.fillText(headerLabel, sideMargin, hy);
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = Math.max(1, Math.round(pxPerMm * 0.2));
+      ctx.beginPath();
+      ctx.moveTo(sideMargin, nextTop - Math.round(3 * pxPerMm));
+      ctx.lineTo(W - sideMargin, nextTop - Math.round(3 * pxPerMm));
+      ctx.stroke();
+    }
+    if (total > 1) {
+      ctx.textAlign = 'center';
+      ctx.fillText(`Página ${idx + 1} de ${total}`, W / 2, pageH - Math.round(bottom * 0.45));
+    }
+    return pc;
+  });
+}
+
+async function renderPaperPages(elementId) {
+  const src = document.getElementById(elementId);
+  const org = src.querySelector('.paper-org')?.textContent.trim() || '';
+  const title = src.querySelector('.paper-title')?.textContent.trim() || '';
+  let label = [org, title].filter(Boolean).join(' — ');
+  if (label.length > 95) label = label.slice(0, 92) + '...';
   const canvas = await capturePaperCanvas(elementId);
-  const link = document.createElement('a');
-  link.download = `documento_${Date.now()}.jpg`;
-  link.href = canvas.toDataURL('image/jpeg', 0.95);
-  link.click();
+  return sliceCanvasIntoA4Pages(canvas, paperBackgroundHex(elementId), label);
+}
+
+async function exportPaperJPG(elementId) {
+  const pages = await renderPaperPages(elementId);
+  const stamp = Date.now();
+  pages.forEach((pc, i) => {
+    setTimeout(() => {
+      const link = document.createElement('a');
+      link.download = pages.length === 1 ? `documento_${stamp}.jpg` : `documento_${stamp}_pagina_${i + 1}.jpg`;
+      link.href = pc.toDataURL('image/jpeg', 0.95);
+      link.click();
+    }, i * 450);
+  });
 }
 
 async function exportPaperPDF(elementId) {
   const { jsPDF } = window.jspdf;
-  const canvas = await capturePaperCanvas(elementId);
-  const imgData = canvas.toDataURL('image/jpeg', 0.95);
+  const pages = await renderPaperPages(elementId);
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-  const pageW = 210, pageH = 297;
-  const imgH = (canvas.height * pageW) / canvas.width;
-  let left = imgH, pos = 0;
-  pdf.addImage(imgData, 'JPEG', 0, pos, pageW, imgH);
-  left -= pageH;
-  while (left > 5) {
-    pos = left - imgH;
-    pdf.addPage();
-    pdf.addImage(imgData, 'JPEG', 0, pos, pageW, imgH);
-    left -= pageH;
-  }
+  pages.forEach((pc, i) => {
+    if (i > 0) pdf.addPage();
+    pdf.addImage(pc.toDataURL('image/jpeg', 0.93), 'JPEG', 0, 0, A4_MM.w, A4_MM.h);
+  });
   pdf.save(`documento_${Date.now()}.pdf`);
 }
 
@@ -1809,7 +1915,7 @@ async function loadAdminPanel() {
   document.getElementById('whitelistTable').innerHTML = (wl || []).map(w => `
     <div class="mini-item">
       <div>
-        <strong>${esc(w.full_name)}</strong> (${esc(w.badge_number)})<br/>
+        <strong>${esc(w.full_name)}</strong> <code class="badge-code">${esc(w.badge_number)}</code><br/>
         <span class="muted">Cargos: ${esc(w.allowed_roles.join(', '))} · ${w.is_used ? '✅ Usado' : '⏳ Disponível'}</span>
       </div>
       <button class="btn-danger btn-sm" type="button" onclick="removeWhitelist('${esc(w.id)}')">Remover</button>
@@ -1831,15 +1937,36 @@ async function addWhitelist(e) {
   e.preventDefault();
   const roles = Array.from(document.querySelectorAll('#wlRolesChecks input:checked')).map(c => c.value);
   if (roles.length === 0) return alert('Selecione pelo menos um cargo.');
-  const { error } = await sb.from('whitelist').insert({
-    full_name: document.getElementById('wlName').value.trim(),
-    badge_number: document.getElementById('wlBadge').value.trim(),
-    division: document.getElementById('wlDivision').value.trim(),
-    allowed_roles: roles
-  });
-  if (error) return alert('Erro: ' + error.message);
-  document.getElementById('whitelistForm').reset();
-  loadAdminPanel();
+
+  const btn = document.getElementById('btnAddWhitelist');
+  const notice = document.getElementById('wlBadgeNotice');
+  btn.disabled = true;
+  try {
+    let badge = '';
+    let lastError = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      badge = await generateBadgeNumber(roles);
+      const { error } = await sb.from('whitelist').insert({
+        full_name: document.getElementById('wlName').value.trim(),
+        badge_number: badge,
+        division: document.getElementById('wlDivision').value.trim(),
+        allowed_roles: roles
+      });
+      lastError = error;
+      if (!error) break;
+      if (!/duplicate|unique/i.test(error.message)) break;
+    }
+    if (lastError) return alert('Erro: ' + lastError.message);
+
+    document.getElementById('whitelistForm').reset();
+    document.getElementById('wlBadge').value = '';
+    notice.innerHTML = `Matrícula gerada: <strong>${esc(badge)}</strong> — informe este código ao usuário para o cadastro.`;
+    notice.classList.remove('hidden');
+    try { await navigator.clipboard.writeText(badge); notice.innerHTML += ' (copiada)'; } catch (_) { /* sem permissão de área de transferência */ }
+    await loadAdminPanel();
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 async function removeWhitelist(id) {
@@ -1922,6 +2049,7 @@ function switchTab(tab) {
   document.getElementById(`tab-${tab}`).classList.remove('hidden');
   if (tab === 'docs') updatePaperScales();
   if (tab === 'audit' && hasRole(...MP_ROLES)) loadAuditLogs();
+  if (tab === 'design' && hasRole('admin')) fillDesignForm();
 }
 
 function toggleAuthMode(mode) {
@@ -1943,4 +2071,392 @@ function closeModal(id) {
 
 function onModalBackdropClick(e, id) {
   if (e.target.id === id) closeModal(id);
+}
+
+
+// ============================================================================
+// RELÓGIO EM TEMPO REAL — HORÁRIO DE BRASÍLIA
+// ============================================================================
+let clockTimer = null;
+
+function startBrasiliaClock() {
+  const timeEl = document.getElementById('clockTime');
+  const dateEl = document.getElementById('clockDate');
+  if (!timeEl) return;
+  const tz = 'America/Sao_Paulo';
+  const timeFmt = new Intl.DateTimeFormat('pt-BR', { timeZone: tz, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  const dateFmt = new Intl.DateTimeFormat('pt-BR', { timeZone: tz, weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' });
+  const tick = () => {
+    const now = new Date();
+    timeEl.textContent = timeFmt.format(now);
+    if (dateEl) dateEl.textContent = dateFmt.format(now);
+  };
+  tick();
+  if (clockTimer) clearInterval(clockTimer);
+  clockTimer = setInterval(tick, 1000);
+}
+
+// ============================================================================
+// EDIÇÃO DE INVESTIGAÇÕES
+// ============================================================================
+function canEditCaseData(c) {
+  if (!c || !currentUser) return false;
+  if (hasRole(...MP_ROLES)) return true;
+  if (c.status === 'Concluída') return false;
+  return c.prosecutor_id === currentUser.id || c.created_by === currentUser.id;
+}
+
+async function openEditCase(caseId) {
+  const { data: c, error } = await sb.from('cases').select('*').eq('id', caseId).single();
+  if (error || !c) return alert('Não foi possível carregar a investigação para edição.');
+  if (!canEditCaseData(c)) return alert('Você não tem permissão para editar esta investigação.');
+
+  document.getElementById('ecId').value = c.id;
+  document.getElementById('ecHeading').textContent = `Editar Investigação — ${c.case_number}`;
+  document.getElementById('ecNumber').value = c.case_number || '';
+  document.getElementById('ecDivision').value = c.division || 'CID';
+  document.getElementById('ecTitle').value = c.title || '';
+  document.getElementById('ecInvolved').value = c.involved_parties || '';
+  document.getElementById('ecDate').value = c.incident_date ? String(c.incident_date).slice(0, 10) : '';
+  document.getElementById('ecDesc').value = c.description || '';
+  openModal('editCaseModal');
+}
+
+async function saveCaseEdit(e) {
+  e.preventDefault();
+  const btn = document.getElementById('btnSaveCaseEdit');
+  const caseId = document.getElementById('ecId').value;
+  btn.disabled = true;
+  btn.textContent = 'Salvando...';
+  try {
+    const payload = {
+      case_number: document.getElementById('ecNumber').value.trim(),
+      division: document.getElementById('ecDivision').value,
+      title: document.getElementById('ecTitle').value.trim(),
+      involved_parties: document.getElementById('ecInvolved').value.trim(),
+      incident_date: document.getElementById('ecDate').value || null,
+      description: document.getElementById('ecDesc').value.trim(),
+      updated_at: new Date().toISOString()
+    };
+    const { data: updated, error } = await sb.from('cases').update(payload).eq('id', caseId).select().single();
+    if (error || !updated) {
+      return alert('Não foi possível salvar a edição: ' + (error?.message || 'sem permissão (execute o SQL atualizado no Supabase).'));
+    }
+
+    // Mantém a sentença consolidada (snapshot) em sincronia quando o processo já está concluído.
+    if (updated.status === 'Concluída' && hasRole(...MP_ROLES)) {
+      const { data: docs } = await sb.from('case_documents').select('id, doc_data').eq('case_id', caseId).eq('template_slug', 'sentenca_final');
+      for (const d of (docs || [])) {
+        await sb.from('case_documents').update({
+          doc_data: { ...(d.doc_data || {}), protocol: updated.case_number, investigated: updated.involved_parties || '', description: updated.description || '' }
+        }).eq('id', d.id);
+      }
+    }
+
+    const recipients = new Set([updated.created_by]);
+    if (updated.prosecutor_id) recipients.add(updated.prosecutor_id);
+    for (const uid of recipients) {
+      await sendNotification(uid, caseId, 'Investigação Editada', `${currentProfile.full_name} editou os dados do caso ${updated.case_number}.`);
+    }
+
+    closeModal('editCaseModal');
+    await Promise.all([loadCases(), loadPublicCases()]);
+    if (activeCaseId === caseId && !document.getElementById('caseDetailModal').classList.contains('hidden')) {
+      await openCaseDetail(caseId, true);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Salvar Alterações';
+  }
+}
+
+// ============================================================================
+// MATRÍCULA AUTOMÁTICA (WHITELIST)
+// ============================================================================
+const ROLE_BADGE_PREFIX = {
+  admin: 'ADM', pgr: 'PGR', pge: 'PGE', corregedoria: 'COR', promotor: 'PRM',
+  fbi_cid: 'FBI-CID', fbi_hrt: 'FBI-HRT', fbi_med: 'FBI-MED', advogado: 'ADV', defensoria: 'DEF'
+};
+
+function brasiliaYear() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric' }).format(new Date());
+}
+
+async function generateBadgeNumber(roles) {
+  const first = (roles || [])[0];
+  const prefix = ROLE_BADGE_PREFIX[first] || 'MAT';
+  const year = brasiliaYear();
+  const base = `${prefix}-${year}-`;
+  let max = 0;
+  try {
+    const [{ data: wl }, { data: pf }] = await Promise.all([
+      sb.from('whitelist').select('badge_number'),
+      sb.from('profiles').select('badge_number')
+    ]);
+    [...(wl || []), ...(pf || [])].forEach(r => {
+      const b = String(r.badge_number || '');
+      if (b.startsWith(base)) {
+        const n = parseInt(b.slice(base.length), 10);
+        if (Number.isFinite(n) && n > max) max = n;
+      }
+    });
+  } catch (_) {
+    max = Number(String(Date.now()).slice(-4));
+  }
+  return `${base}${String(max + 1).padStart(4, '0')}`;
+}
+
+function setupWhitelistBadgeAuto() {
+  const box = document.getElementById('wlRolesChecks');
+  if (!box) return;
+  box.addEventListener('change', async () => {
+    const roles = Array.from(box.querySelectorAll('input:checked')).map(c => c.value);
+    const field = document.getElementById('wlBadge');
+    field.value = roles.length ? await generateBadgeNumber(roles) : '';
+  });
+}
+
+// ============================================================================
+// DESIGN DO SITE (LOGO / BRASÃO / CORES) — EXCLUSIVO ADMIN SUPREMA
+// ============================================================================
+const SITE_SETTINGS_CACHE_KEY = 'rpg_site_settings_v1';
+const DEFAULT_SITE_SETTINGS = {
+  site_title: 'DEPARTAMENTO DE JUSTIÇA & MINISTÉRIO PÚBLICO',
+  site_subtitle: 'Portal Integrado de Investigações, Autos e Transparência',
+  logo_emoji: '⚖️',
+  logo_url: null,
+  logo_path: null,
+  logo_height: 40,
+  color_accent: '#1b2a4a',
+  color_accent_light: '#2b3f6b',
+  color_gold: '#c8a252',
+  color_bg: '#eef1f5',
+  show_logo_docs: true
+};
+
+let currentSiteSettings = { ...DEFAULT_SITE_SETTINGS };   // o que está sendo exibido (inclui prévia)
+let savedSiteSettings = { ...DEFAULT_SITE_SETTINGS };     // último estado gravado no banco
+let pendingLogoFile = null;
+let pendingLogoPreviewUrl = null;
+let pendingLogoRemove = false;
+
+function safeColor(value, fallback) {
+  return /^#[0-9a-fA-F]{6}$/.test(String(value || '')) ? value : fallback;
+}
+
+function paperLogoHtml() {
+  const s = currentSiteSettings;
+  if (!s.logo_url || !s.show_logo_docs) return '';
+  return `<img class="paper-logo" src="${esc(s.logo_url)}" alt="" crossorigin="anonymous" />`;
+}
+
+function applySiteSettings(raw, persist = false) {
+  const s = { ...DEFAULT_SITE_SETTINGS, ...Object.fromEntries(Object.entries(raw || {}).filter(([, v]) => v !== null && v !== undefined)) };
+  if (raw && raw.logo_url === null) s.logo_url = null;
+  s.color_accent = safeColor(s.color_accent, DEFAULT_SITE_SETTINGS.color_accent);
+  s.color_accent_light = safeColor(s.color_accent_light, DEFAULT_SITE_SETTINGS.color_accent_light);
+  s.color_gold = safeColor(s.color_gold, DEFAULT_SITE_SETTINGS.color_gold);
+  s.color_bg = safeColor(s.color_bg, DEFAULT_SITE_SETTINGS.color_bg);
+  s.logo_height = Math.min(96, Math.max(24, Number(s.logo_height) || 40));
+  currentSiteSettings = s;
+
+  const root = document.documentElement.style;
+  root.setProperty('--accent', s.color_accent);
+  root.setProperty('--accent-light', s.color_accent_light);
+  root.setProperty('--gold', s.color_gold);
+  root.setProperty('--bg', s.color_bg);
+
+  document.getElementById('brandTitle').textContent = s.site_title;
+  document.getElementById('brandSub').textContent = s.site_subtitle || '';
+  document.title = s.site_title;
+
+  const logo = document.getElementById('brandLogo');
+  const crest = document.getElementById('brandCrest');
+  if (s.logo_url) {
+    logo.src = s.logo_url;
+    logo.style.height = `${s.logo_height}px`;
+    logo.classList.remove('hidden');
+    crest.classList.add('hidden');
+  } else {
+    logo.classList.add('hidden');
+    logo.removeAttribute('src');
+    crest.textContent = s.logo_emoji || '';
+    crest.classList.toggle('hidden', !s.logo_emoji);
+  }
+
+  const fav = document.getElementById('siteFavicon');
+  if (fav) {
+    fav.href = s.logo_url
+      ? s.logo_url
+      : 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y=".9em" font-size="90">${s.logo_emoji || '⚖️'}</text></svg>`);
+  }
+
+  const pLogo = document.getElementById('pLogo');
+  if (pLogo) {
+    if (s.logo_url && s.show_logo_docs) {
+      pLogo.src = s.logo_url;
+      pLogo.style.height = `${Math.min(s.logo_height, 64)}px`;
+      pLogo.classList.remove('hidden');
+    } else {
+      pLogo.classList.add('hidden');
+      pLogo.removeAttribute('src');
+    }
+  }
+
+  if (persist) {
+    savedSiteSettings = s;
+    try { localStorage.setItem(SITE_SETTINGS_CACHE_KEY, JSON.stringify(s)); } catch (_) { /* armazenamento indisponível */ }
+  }
+}
+
+function applyCachedSiteSettings() {
+  try {
+    const raw = localStorage.getItem(SITE_SETTINGS_CACHE_KEY);
+    if (raw) applySiteSettings(JSON.parse(raw), true);
+  } catch (_) { /* cache inválido: ignora */ }
+}
+
+async function loadSiteSettings() {
+  try {
+    const { data, error } = await sb.from('site_settings').select('*').eq('id', 1).maybeSingle();
+    if (error || !data) return;
+    applySiteSettings(data, true);
+    if (!document.getElementById('tab-design').classList.contains('hidden')) fillDesignForm();
+  } catch (_) { /* tabela ainda não criada: mantém o padrão */ }
+}
+
+function fillDesignForm() {
+  const s = savedSiteSettings;
+  pendingLogoFile = null;
+  pendingLogoRemove = false;
+  if (pendingLogoPreviewUrl) { URL.revokeObjectURL(pendingLogoPreviewUrl); pendingLogoPreviewUrl = null; }
+  applySiteSettings(s, false);
+  document.getElementById('dsLogoFile').value = '';
+  document.getElementById('dsTitle').value = s.site_title || '';
+  document.getElementById('dsSubtitle').value = s.site_subtitle || '';
+  document.getElementById('dsEmoji').value = s.logo_emoji || '';
+  document.getElementById('dsLogoHeight').value = s.logo_height;
+  document.getElementById('dsLogoHeightLabel').textContent = s.logo_height;
+  document.getElementById('dsAccent').value = s.color_accent;
+  document.getElementById('dsAccentLight').value = s.color_accent_light;
+  document.getElementById('dsGold').value = s.color_gold;
+  document.getElementById('dsBg').value = s.color_bg;
+  document.getElementById('dsShowLogoDocs').checked = !!s.show_logo_docs;
+  document.getElementById('dsLogoStatus').textContent = s.logo_url ? 'Logo atual em uso.' : 'Nenhum logo enviado (usando o ícone).';
+}
+
+function readDesignForm() {
+  let logoUrl = savedSiteSettings.logo_url;
+  if (pendingLogoRemove) logoUrl = null;
+  if (pendingLogoPreviewUrl) logoUrl = pendingLogoPreviewUrl;
+  return {
+    site_title: document.getElementById('dsTitle').value.trim() || DEFAULT_SITE_SETTINGS.site_title,
+    site_subtitle: document.getElementById('dsSubtitle').value.trim(),
+    logo_emoji: document.getElementById('dsEmoji').value.trim(),
+    logo_url: logoUrl,
+    logo_height: Number(document.getElementById('dsLogoHeight').value),
+    color_accent: document.getElementById('dsAccent').value,
+    color_accent_light: document.getElementById('dsAccentLight').value,
+    color_gold: document.getElementById('dsGold').value,
+    color_bg: document.getElementById('dsBg').value,
+    show_logo_docs: document.getElementById('dsShowLogoDocs').checked
+  };
+}
+
+function onDesignInput() {
+  document.getElementById('dsLogoHeightLabel').textContent = document.getElementById('dsLogoHeight').value;
+  applySiteSettings(readDesignForm(), false); // prévia ao vivo, sem gravar
+}
+
+function onDesignLogoSelected(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const okType = /^image\/(png|jpeg|webp|svg\+xml)$/.test(file.type) || /\.(png|jpe?g|webp|svg)$/i.test(file.name);
+  if (!okType) { input.value = ''; return alert('Formato não suportado. Use PNG, JPG, WEBP ou SVG.'); }
+  if (file.size > 2 * 1024 * 1024) { input.value = ''; return alert('O arquivo excede 2 MB.'); }
+  if (pendingLogoPreviewUrl) URL.revokeObjectURL(pendingLogoPreviewUrl);
+  pendingLogoFile = file;
+  pendingLogoRemove = false;
+  pendingLogoPreviewUrl = URL.createObjectURL(file);
+  document.getElementById('dsLogoStatus').textContent = `Novo logo selecionado: ${file.name} (clique em Salvar Design).`;
+  onDesignInput();
+}
+
+function removeDesignLogo() {
+  if (pendingLogoPreviewUrl) { URL.revokeObjectURL(pendingLogoPreviewUrl); pendingLogoPreviewUrl = null; }
+  pendingLogoFile = null;
+  pendingLogoRemove = true;
+  document.getElementById('dsLogoFile').value = '';
+  document.getElementById('dsLogoStatus').textContent = 'Logo será removido ao salvar.';
+  onDesignInput();
+}
+
+async function saveSiteDesign() {
+  if (!hasRole('admin')) return alert('Apenas a Admin Suprema pode alterar o design do site.');
+  const btn = document.getElementById('btnSaveDesign');
+  btn.disabled = true;
+  btn.textContent = 'Salvando...';
+  try {
+    const form = readDesignForm();
+    const oldPath = savedSiteSettings.logo_path || null;
+    let logoUrl = pendingLogoRemove ? null : savedSiteSettings.logo_url;
+    let logoPath = pendingLogoRemove ? null : oldPath;
+
+    if (pendingLogoFile) {
+      const ext = (pendingLogoFile.name.split('.').pop() || 'png').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const path = `logo_${Date.now()}.${ext}`;
+      const { error: upErr } = await sb.storage.from('site-assets').upload(path, pendingLogoFile, { upsert: false, contentType: pendingLogoFile.type || undefined });
+      if (upErr) return alert('Erro ao enviar o logo (o SQL atualizado foi executado?): ' + upErr.message);
+      logoUrl = sb.storage.from('site-assets').getPublicUrl(path).data.publicUrl;
+      logoPath = path;
+    }
+
+    const payload = {
+      id: 1,
+      site_title: form.site_title,
+      site_subtitle: form.site_subtitle,
+      logo_emoji: form.logo_emoji,
+      logo_url: logoUrl,
+      logo_path: logoPath,
+      logo_height: form.logo_height,
+      color_accent: form.color_accent,
+      color_accent_light: form.color_accent_light,
+      color_gold: form.color_gold,
+      color_bg: form.color_bg,
+      show_logo_docs: form.show_logo_docs,
+      updated_at: new Date().toISOString(),
+      updated_by: currentUser.id
+    };
+    const { error } = await sb.from('site_settings').upsert(payload);
+    if (error) return alert('Erro ao salvar o design: ' + error.message);
+
+    if (oldPath && oldPath !== logoPath) await sb.storage.from('site-assets').remove([oldPath]);
+
+    pendingLogoFile = null;
+    pendingLogoRemove = false;
+    if (pendingLogoPreviewUrl) { URL.revokeObjectURL(pendingLogoPreviewUrl); pendingLogoPreviewUrl = null; }
+    applySiteSettings({ ...payload }, true);
+    fillDesignForm();
+    alert('Design do site salvo e publicado para todos os usuários!');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Salvar Design';
+  }
+}
+
+async function resetSiteDesign() {
+  if (!confirm('Restaurar o design padrão (cores, textos e remover o logo)? Isso será salvo para todos.')) return;
+  pendingLogoRemove = true;
+  pendingLogoFile = null;
+  if (pendingLogoPreviewUrl) { URL.revokeObjectURL(pendingLogoPreviewUrl); pendingLogoPreviewUrl = null; }
+  applySiteSettings({ ...DEFAULT_SITE_SETTINGS, logo_url: null }, false);
+  const oldPath = (await sb.from('site_settings').select('logo_path').eq('id', 1).maybeSingle()).data?.logo_path || null;
+  const payload = { id: 1, ...DEFAULT_SITE_SETTINGS, logo_url: null, logo_path: null, updated_at: new Date().toISOString(), updated_by: currentUser.id };
+  const { error } = await sb.from('site_settings').upsert(payload);
+  if (error) return alert('Erro ao restaurar o padrão: ' + error.message);
+  if (oldPath) await sb.storage.from('site-assets').remove([oldPath]);
+  pendingLogoRemove = false;
+  applySiteSettings(payload, true);
+  fillDesignForm();
+  alert('Design padrão restaurado.');
 }
