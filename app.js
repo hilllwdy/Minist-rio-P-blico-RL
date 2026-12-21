@@ -37,6 +37,9 @@ let allAuditLogs = [];
 let activeCaseId = null;
 let activeCaseData = null;
 let activeCaseDocs = [];
+let libraryDocs = [];      // todos os documentos vinculados visíveis ao usuário
+let editingDoc = null;     // { type: 'saved'|'draft', id, doc? } — documento em edição no gerador
+let viewerDocRef = null;   // documento aberto no visualizador
 let activeCaseAttachments = [];
 let activeImageItems = [];
 let activeLightboxIndex = 0;
@@ -278,7 +281,7 @@ async function onUserLoggedIn(user) {
     else if (hasRole('fbi_cid') && !hasRole(...MP_ROLES)) divSelect.value = 'CID';
   }
 
-  const tasks = [loadProfiles(), loadCases(), loadTemplates(), loadNotifications()];
+  const tasks = [loadProfiles(), loadCases(), loadTemplates(), loadNotifications(), loadDocLibrary()];
   if (hasRole(...MP_ROLES)) tasks.push(loadAuditLogs());
   if (hasRole('admin')) tasks.push(loadAdminPanel());
   await Promise.all(tasks);
@@ -291,6 +294,8 @@ function onUserLoggedOut() {
   activeCaseId = null;
   activeCaseData = null;
   activeCaseAttachments = [];
+  libraryDocs = [];
+  setDocEditing(null);
   allAuditLogs = [];
   document.getElementById('btnOpenAuth').classList.remove('hidden');
   document.getElementById('btnLogout').classList.add('hidden');
@@ -363,6 +368,7 @@ function setupRealtime() {
       }
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'case_documents' }, () => {
+      if (currentUser) loadDocLibrary();
       if (activeCaseId && !document.getElementById('caseDetailModal').classList.contains('hidden')) {
         openCaseDetail(activeCaseId, true);
       }
@@ -713,8 +719,10 @@ async function loadCases() {
   renderCases();
 
   const sel = document.getElementById('docCaseSelect');
+  const prevCase = sel.value;
   sel.innerHTML = '<option value="">-- Selecione um processo --</option>' +
     allCases.map(c => `<option value="${esc(c.id)}">${esc(c.case_number)} — ${esc(c.title)}</option>`).join('');
+  if (prevCase && allCases.some(c => c.id === prevCase)) sel.value = prevCase;
 }
 
 function renderCases() {
@@ -1003,6 +1011,10 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
             <div class="actions-row">
               <span class="muted">${esc(getProfileName(d.author_id))}</span>
               <button class="btn-secondary btn-sm" type="button" onclick="openSavedDoc('${esc(d.id)}')">Visualizar / PDF</button>
+              ${canManageDoc(d, c) ? `
+                <button class="btn-secondary btn-sm" type="button" onclick="editSavedDoc('${esc(d.id)}')">✏️ Editar</button>
+                <button class="btn-danger btn-sm" type="button" onclick="deleteSavedDoc('${esc(d.id)}')">Excluir</button>
+              ` : ''}
             </div>
           </div>
         `).join('') || '<p class="muted">Nenhum documento salvo.</p>'}
@@ -1158,8 +1170,19 @@ async function deleteAttachment(caseId, attId, filePath) {
 }
 
 function openSavedDoc(docId) {
-  const d = activeCaseDocs.find(x => x.id === docId);
+  const d = activeCaseDocs.find(x => x.id === docId) || libraryDocs.find(x => x.id === docId);
   if (!d) return;
+  openDocViewer(d);
+}
+
+function caseForDoc(d) {
+  if (!d) return null;
+  if (activeCaseData && activeCaseData.id === d.case_id) return activeCaseData;
+  return allCases.find(c => c.id === d.case_id) || null;
+}
+
+function openDocViewer(d) {
+  const caseCtx = caseForDoc(d);
   const data = d.doc_data || {};
   const tpl = allTemplates.find(t => t.slug === d.template_slug);
   const isSentenceDoc = d.template_slug === 'sentenca_final';
@@ -1171,10 +1194,10 @@ function openSavedDoc(docId) {
   document.getElementById('docViewTitle').textContent = d.doc_title;
 
   if (isSentenceDoc) {
-    const facts = data.description || activeCaseData?.description || '';
-    const reqSent = data.requested_sentence || activeCaseData?.requested_sentence || 'Não informada (registro anterior).';
-    const ruling = data.judge_ruling || data.body || activeCaseData?.judge_ruling || '';
-    const rapporteur = data.rapporteur_name || activeCaseData?.rapporteur_name || data.sig_name || getProfileName(d.author_id);
+    const facts = data.description || caseCtx?.description || '';
+    const reqSent = data.requested_sentence || caseCtx?.requested_sentence || 'Não informada (registro anterior).';
+    const ruling = data.judge_ruling || data.body || caseCtx?.judge_ruling || '';
+    const rapporteur = data.rapporteur_name || caseCtx?.rapporteur_name || data.sig_name || getProfileName(d.author_id);
     const dateLabel = data.date || new Date(d.created_at).toLocaleDateString('pt-BR');
 
     paper.innerHTML = `
@@ -1184,8 +1207,8 @@ function openSavedDoc(docId) {
         <div class="paper-unit">DOCUMENTO FINAL CONSOLIDADO — SENTENÇA DEFINTIVA</div>
       </div>
       <div class="paper-meta">
-        <div><strong>PROCESSO:</strong> ${esc(data.protocol || activeCaseData?.case_number || 'N/A')}</div>
-        <div><strong>ENVOLVIDOS:</strong> ${esc(data.investigated || activeCaseData?.involved_parties || 'N/A')}</div>
+        <div><strong>PROCESSO:</strong> ${esc(data.protocol || caseCtx?.case_number || 'N/A')}</div>
+        <div><strong>ENVOLVIDOS:</strong> ${esc(data.investigated || caseCtx?.involved_parties || 'N/A')}</div>
         <div><strong>RELATOR QUE DEFERIU:</strong> ${esc(rapporteur)}</div>
         <div><strong>DATA:</strong> ${esc(dateLabel)}</div>
       </div>
@@ -1223,15 +1246,15 @@ function openSavedDoc(docId) {
         <div class="paper-title">${esc(d.doc_title)}</div>
         <div class="paper-basis">${esc(data.basis || 'ENQUADRAMENTO PENAL E REQUERIMENTO DE PENA')}</div>
         <div class="paper-meta">
-          <div class="meta-investigated"><strong>INVESTIGADO:</strong> ${esc(data.investigated || activeCaseData?.involved_parties || 'N/A')}</div>
-          <div class="meta-protocol"><strong>PROCESSO:</strong> ${esc(data.protocol || activeCaseData?.case_number || 'N/A')}</div>
+          <div class="meta-investigated"><strong>INVESTIGADO:</strong> ${esc(data.investigated || caseCtx?.involved_parties || 'N/A')}</div>
+          <div class="meta-protocol"><strong>PROCESSO:</strong> ${esc(data.protocol || caseCtx?.case_number || 'N/A')}</div>
           <div class="meta-target"><strong>LOCAL DO CRIME:</strong> ${esc(data.target || 'Não especificado')}</div>
         </div>
         <div class="paper-body">${formatJustifiedBodyHtml(bodyContent, true)}</div>
       ` : `
         <div class="paper-meta">
-          <div><strong>PROCESSO / ATO:</strong> ${esc(data.protocol || activeCaseData?.case_number || 'N/A')}</div>
-          <div><strong>INVESTIGADO:</strong> ${esc(data.investigated || activeCaseData?.involved_parties || 'N/A')}</div>
+          <div><strong>PROCESSO / ATO:</strong> ${esc(data.protocol || caseCtx?.case_number || 'N/A')}</div>
+          <div><strong>INVESTIGADO:</strong> ${esc(data.investigated || caseCtx?.involved_parties || 'N/A')}</div>
           <div><strong>LOCAL / FORO:</strong> ${esc(data.target || 'Juízo Competente')}</div>
         </div>
         <div class="paper-title">${esc(d.doc_title)}</div>
@@ -1248,6 +1271,8 @@ function openSavedDoc(docId) {
       </div>
     `;
   }
+  viewerDocRef = d;
+  document.getElementById('btnDocViewEdit').classList.toggle('hidden', !canManageDoc(d, caseCtx));
   openModal('docViewModal');
   updatePaperScales();
 }
@@ -1646,9 +1671,53 @@ function renderDocPreview() {
   updatePaperScales();
 }
 
-function saveDocDraft() {
-  const slug = document.getElementById('docTemplateSelect').value || 'default';
-  const payload = {
+// ----------------------------------------------------------------------------
+// Rascunhos locais (vários por usuário/navegador) e edição de documentos
+// ----------------------------------------------------------------------------
+const DOC_DRAFTS_KEY = 'rpg_doc_drafts_v2';
+
+function writeDocDrafts(list) {
+  try { localStorage.setItem(DOC_DRAFTS_KEY, JSON.stringify(list)); return true; } catch (_) { return false; }
+}
+
+function readAllDocDrafts() {
+  let list = [];
+  try {
+    list = JSON.parse(localStorage.getItem(DOC_DRAFTS_KEY) || '[]');
+    if (!Array.isArray(list)) list = [];
+  } catch (_) { list = []; }
+
+  // Migra rascunhos do formato antigo (um por modelo).
+  try {
+    const legacyKeys = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('rpg_doc_draft_')) legacyKeys.push(k);
+    }
+    if (legacyKeys.length) {
+      legacyKeys.forEach(k => {
+        let old = null;
+        try { old = JSON.parse(localStorage.getItem(k)); } catch (_) { old = null; }
+        if (old) list.push({ id: newDraftId(), owner: currentUser?.id || '', slug: k.replace('rpg_doc_draft_', ''), savedAt: new Date().toISOString(), fields: { ...old, caseId: '' } });
+        localStorage.removeItem(k);
+      });
+      writeDocDrafts(list);
+    }
+  } catch (_) { /* armazenamento indisponível */ }
+  return list;
+}
+
+function readDocDrafts() {
+  const uid = currentUser?.id || '';
+  return readAllDocDrafts().filter(d => !d.owner || d.owner === uid);
+}
+
+function newDraftId() {
+  return 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+}
+
+function collectGeneratorFields() {
+  return {
     protocol: document.getElementById('fProtocol').value,
     investigated: document.getElementById('fInvestigated').value,
     target: document.getElementById('fTarget').value,
@@ -1657,54 +1726,339 @@ function saveDocDraft() {
     body: document.getElementById('fBody').value,
     sigName: document.getElementById('fSigName').value,
     sigRole: document.getElementById('fSigRole').value,
-    date: document.getElementById('fDate').value
+    date: document.getElementById('fDate').value,
+    caseId: document.getElementById('docCaseSelect').value
   };
-  localStorage.setItem(`rpg_doc_draft_${slug}`, JSON.stringify(payload));
-  alert('Rascunho salvo localmente para este modelo.');
+}
+
+function fillGeneratorFields(f) {
+  document.getElementById('fProtocol').value = f.protocol || '';
+  document.getElementById('fInvestigated').value = f.investigated || '';
+  document.getElementById('fTarget').value = f.target || '';
+  document.getElementById('fBasis').value = f.basis || '';
+  document.getElementById('fTitle').value = f.title || '';
+  document.getElementById('fBody').value = f.body || '';
+  document.getElementById('fSigName').value = f.sigName || '';
+  document.getElementById('fSigRole').value = f.sigRole || '';
+  document.getElementById('fDate').value = f.date || '';
+  renderDocPreview();
+}
+
+function ensureSelectOption(selectId, value, label) {
+  const sel = document.getElementById(selectId);
+  if (!Array.from(sel.options).some(o => o.value === value)) {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = label;
+    sel.appendChild(opt);
+  }
+}
+
+function setDocEditing(ref) {
+  editingDoc = ref;
+  const banner = document.getElementById('docEditBanner');
+  const text = document.getElementById('docEditBannerText');
+  const caseSel = document.getElementById('docCaseSelect');
+  const saveBtn = document.getElementById('btnSaveDocToSystem');
+  if (!banner) return;
+  if (!ref) {
+    banner.classList.add('hidden');
+    caseSel.disabled = false;
+    saveBtn.textContent = 'Salvar no Processo';
+    return;
+  }
+  banner.classList.remove('hidden');
+  if (ref.type === 'saved') {
+    const c = caseForDoc(ref.doc);
+    text.textContent = `✏️ Editando documento já vinculado ao processo ${c?.case_number || ''}. O processo não pode ser trocado.`;
+    caseSel.disabled = true;
+    saveBtn.textContent = 'Salvar Alterações';
+  } else {
+    text.textContent = '✏️ Editando rascunho salvo neste navegador (ainda sem processo).';
+    caseSel.disabled = false;
+    saveBtn.textContent = 'Salvar no Processo';
+  }
+}
+
+function cancelDocEdit() {
+  setDocEditing(null);
+  loadSelectedTemplate();
+  document.getElementById('docCaseSelect').value = '';
+}
+
+function saveDocDraft() {
+  if (editingDoc?.type === 'saved') {
+    return alert('Este documento já está vinculado a um processo. Use "Salvar Alterações" para gravar a edição.');
+  }
+  const slug = document.getElementById('docTemplateSelect').value || 'default';
+  const fields = collectGeneratorFields();
+  const list = readAllDocDrafts();
+  const now = new Date().toISOString();
+  let draft = editingDoc?.type === 'draft' ? list.find(x => x.id === editingDoc.id) : null;
+  if (draft) {
+    draft.slug = slug; draft.fields = fields; draft.savedAt = now;
+  } else {
+    draft = { id: newDraftId(), owner: currentUser?.id || '', slug, savedAt: now, fields };
+    list.push(draft);
+  }
+  if (!writeDocDrafts(list)) return alert('Não foi possível salvar o rascunho (armazenamento do navegador indisponível).');
+  setDocEditing({ type: 'draft', id: draft.id });
+  renderDocLibrary();
+  alert('Rascunho salvo neste navegador. Ele aparece na Biblioteca de Documentos, logo abaixo.');
+}
+
+function loadDraftIntoGenerator(draft) {
+  const sel = document.getElementById('docTemplateSelect');
+  if (allTemplates.some(t => t.slug === draft.slug)) sel.value = draft.slug;
+  applyTemplateChrome(allTemplates.find(t => t.slug === sel.value));
+  const caseSel = document.getElementById('docCaseSelect');
+  caseSel.value = allCases.some(c => c.id === draft.fields?.caseId) ? draft.fields.caseId : '';
+  fillGeneratorFields(draft.fields || {});
+  setDocEditing({ type: 'draft', id: draft.id });
 }
 
 function loadDocDraft() {
   const slug = document.getElementById('docTemplateSelect').value || 'default';
-  const raw = localStorage.getItem(`rpg_doc_draft_${slug}`);
-  if (!raw) return alert('Nenhum rascunho salvo para este modelo.');
-  const d = JSON.parse(raw);
-  document.getElementById('fProtocol').value = d.protocol || '';
-  document.getElementById('fInvestigated').value = d.investigated || '';
-  document.getElementById('fTarget').value = d.target || '';
-  document.getElementById('fBasis').value = d.basis || '';
-  document.getElementById('fTitle').value = d.title || '';
-  document.getElementById('fBody').value = d.body || '';
-  document.getElementById('fSigName').value = d.sigName || '';
-  document.getElementById('fSigRole').value = d.sigRole || '';
-  document.getElementById('fDate').value = d.date || '';
-  renderDocPreview();
+  const drafts = readDocDrafts().filter(d => d.slug === slug).sort((a, b) => String(b.savedAt).localeCompare(String(a.savedAt)));
+  if (drafts.length === 0) return alert('Nenhum rascunho salvo para este modelo. Veja a Biblioteca de Documentos abaixo para os demais.');
+  loadDraftIntoGenerator(drafts[0]);
+}
+
+function editDocDraft(id) {
+  const draft = readDocDrafts().find(d => d.id === id);
+  if (!draft) return;
+  loadDraftIntoGenerator(draft);
+  switchTab('docs');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function deleteDocDraft(id) {
+  if (!confirm('Excluir este rascunho local? Esta ação não pode ser desfeita.')) return;
+  writeDocDrafts(readAllDocDrafts().filter(d => d.id !== id));
+  if (editingDoc?.type === 'draft' && editingDoc.id === id) setDocEditing(null);
+  renderDocLibrary();
+}
+
+function openDraftViewer(id) {
+  const draft = readDocDrafts().find(d => d.id === id);
+  if (!draft) return;
+  const f = draft.fields || {};
+  const tpl = allTemplates.find(t => t.slug === draft.slug);
+  openDocViewer({
+    id: 'draft:' + draft.id,
+    _draft: true,
+    draftId: draft.id,
+    case_id: f.caseId || null,
+    template_slug: draft.slug,
+    author_id: currentUser?.id,
+    doc_title: f.title || tpl?.title || 'Rascunho',
+    created_at: draft.savedAt,
+    doc_data: {
+      org: tpl?.org_name || 'DEPARTAMENTO DE JUSTIÇA', unit: tpl?.unit_name || '',
+      protocol: f.protocol, investigated: f.investigated, target: f.target, basis: f.basis,
+      body: f.body, sig_name: f.sigName, sig_role: f.sigRole, date: f.date
+    }
+  });
+}
+
+function canManageDoc(d, c) {
+  if (!d || !currentUser) return false;
+  if (d._draft) return true;
+  if (d.template_slug === 'sentenca_final') return false; // a sentença consolidada é gerida pela conclusão do processo
+  if (hasRole(...MP_ROLES)) return true;
+  if (c && c.status === 'Concluída') return false;
+  return d.author_id === currentUser.id || (!!c && c.prosecutor_id === currentUser.id);
+}
+
+function editFromViewer() {
+  const d = viewerDocRef;
+  if (!d) return;
+  closeModal('docViewModal');
+  if (d._draft) editDocDraft(d.draftId);
+  else editSavedDoc(d.id);
+}
+
+function editSavedDoc(docId) {
+  const d = activeCaseDocs.find(x => x.id === docId) || libraryDocs.find(x => x.id === docId);
+  if (!d) return;
+  const c = caseForDoc(d);
+  if (!canManageDoc(d, c)) return alert('Você não tem permissão para editar este documento.');
+  const data = d.doc_data || {};
+
+  ensureSelectOption('docTemplateSelect', d.template_slug, `${d.doc_title} (modelo indisponível)`);
+  document.getElementById('docTemplateSelect').value = d.template_slug;
+  const tpl = allTemplates.find(t => t.slug === d.template_slug);
+  applyTemplateChrome(tpl);
+  if (!tpl) {
+    document.getElementById('pOrg').textContent = data.org || '';
+    document.getElementById('pUnit').textContent = data.unit || '';
+  }
+
+  ensureSelectOption('docCaseSelect', d.case_id, c ? `${c.case_number} — ${c.title}` : 'Processo vinculado');
+  document.getElementById('docCaseSelect').value = d.case_id;
+
+  fillGeneratorFields({
+    protocol: data.protocol || c?.case_number || '',
+    investigated: data.investigated || '',
+    target: data.target || '',
+    basis: data.basis || '',
+    title: d.doc_title,
+    body: data.body || data.judge_ruling || '',
+    sigName: data.sig_name || '',
+    sigRole: data.sig_role || '',
+    date: data.date || ''
+  });
+  setDocEditing({ type: 'saved', id: d.id, doc: d });
+
+  closeModal('docViewModal');
+  closeModal('caseDetailModal');
+  switchTab('docs');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+async function deleteSavedDoc(docId) {
+  const d = activeCaseDocs.find(x => x.id === docId) || libraryDocs.find(x => x.id === docId);
+  if (!d) return;
+  const c = caseForDoc(d);
+  if (!canManageDoc(d, c)) return alert('Você não tem permissão para excluir este documento.');
+  if (!confirm(`Excluir definitivamente o documento "${d.doc_title}" do processo ${c?.case_number || ''}? Esta ação não pode ser desfeita.`)) return;
+
+  const { data: removed, error } = await sb.from('case_documents').delete().eq('id', docId).select('id');
+  if (error) return alert('Erro ao excluir documento: ' + error.message);
+  if (!removed || removed.length === 0) return alert('Não foi possível excluir: sem permissão. Execute o SQL atualizado no Supabase.');
+
+  if (editingDoc?.type === 'saved' && editingDoc.id === docId) setDocEditing(null);
+  libraryDocs = libraryDocs.filter(x => x.id !== docId);
+  activeCaseDocs = activeCaseDocs.filter(x => x.id !== docId);
+  renderDocLibrary();
+  if (activeCaseId === d.case_id && !document.getElementById('caseDetailModal').classList.contains('hidden')) {
+    await openCaseDetail(activeCaseId, true);
+  }
 }
 
 async function saveDocToSystem() {
-  const caseId = document.getElementById('docCaseSelect').value;
+  const editingSaved = editingDoc?.type === 'saved';
+  const caseId = editingSaved ? editingDoc.doc.case_id : document.getElementById('docCaseSelect').value;
   if (!caseId) return alert('Selecione um processo para vincular o documento.');
   const slug = document.getElementById('docTemplateSelect').value;
   const tpl = allTemplates.find(x => x.slug === slug);
+  const origData = editingSaved ? (editingDoc.doc.doc_data || {}) : {};
+  const docData = {
+    ...origData,
+    org: tpl?.org_name || origData.org || 'DEPARTAMENTO DE JUSTIÇA',
+    unit: tpl?.unit_name || origData.unit || '',
+    protocol: document.getElementById('fProtocol').value,
+    investigated: document.getElementById('fInvestigated').value,
+    target: document.getElementById('fTarget').value,
+    basis: document.getElementById('fBasis').value,
+    body: document.getElementById('fBody').value,
+    sig_name: document.getElementById('fSigName').value,
+    sig_role: document.getElementById('fSigRole').value,
+    date: document.getElementById('fDate').value
+  };
+  const title = document.getElementById('fTitle').value;
+
+  if (editingSaved) {
+    const { data: updated, error } = await sb.from('case_documents')
+      .update({ doc_title: title, doc_data: docData, template_slug: tpl ? slug : editingDoc.doc.template_slug })
+      .eq('id', editingDoc.id)
+      .select()
+      .single();
+    if (error || !updated) return alert('Não foi possível salvar a edição: ' + (error?.message || 'sem permissão (execute o SQL atualizado no Supabase).'));
+    setDocEditing(null);
+    await loadDocLibrary();
+    if (activeCaseId === caseId && !document.getElementById('caseDetailModal').classList.contains('hidden')) {
+      await openCaseDetail(activeCaseId, true);
+    }
+    return alert('Documento atualizado com sucesso!');
+  }
+
   const { error } = await sb.from('case_documents').insert({
     case_id: caseId,
     template_slug: slug,
     author_id: currentUser.id,
-    doc_title: document.getElementById('fTitle').value,
-    doc_data: {
-      org: tpl?.org_name || 'DEPARTAMENTO DE JUSTIÇA',
-      unit: tpl?.unit_name || '',
-      protocol: document.getElementById('fProtocol').value,
-      investigated: document.getElementById('fInvestigated').value,
-      target: document.getElementById('fTarget').value,
-      basis: document.getElementById('fBasis').value,
-      body: document.getElementById('fBody').value,
-      sig_name: document.getElementById('fSigName').value,
-      sig_role: document.getElementById('fSigRole').value,
-      date: document.getElementById('fDate').value
-    }
+    doc_title: title,
+    doc_data: docData
   });
   if (error) return alert('Erro ao salvar documento: ' + error.message);
-  alert('Documento salvo e vinculado ao processo com sucesso!');
+
+  let extra = '';
+  if (editingDoc?.type === 'draft') {
+    writeDocDrafts(readAllDocDrafts().filter(d => d.id !== editingDoc.id));
+    setDocEditing(null);
+    extra = ' O rascunho local correspondente foi removido.';
+  }
+  await loadDocLibrary();
+  alert('Documento salvo e vinculado ao processo com sucesso!' + extra);
+}
+
+// ----------------------------------------------------------------------------
+// Biblioteca de documentos (vinculados a processos + rascunhos sem processo)
+// ----------------------------------------------------------------------------
+async function loadDocLibrary() {
+  if (!currentUser) return;
+  const { data } = await sb.from('case_documents').select('*').order('created_at', { ascending: false });
+  libraryDocs = data || [];
+  renderDocLibrary();
+}
+
+function renderDocLibrary() {
+  const box = document.getElementById('docLibraryList');
+  if (!box || !currentUser) return;
+  const q = (document.getElementById('docLibSearch').value || '').toLowerCase();
+  const filter = document.getElementById('docLibFilter').value;
+  const fmt = iso => new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+  const items = [];
+
+  if (filter !== 'draft') {
+    libraryDocs.forEach(d => {
+      const c = caseForDoc(d);
+      items.push({ kind: 'saved', d, c, id: d.id, title: d.doc_title, when: d.created_at, caseNum: c?.case_number || '', author: getProfileName(d.author_id) });
+    });
+  }
+  if (filter !== 'saved') {
+    readDocDrafts().forEach(dr => {
+      const tpl = allTemplates.find(t => t.slug === dr.slug);
+      items.push({ kind: 'draft', id: dr.id, title: dr.fields?.title || tpl?.title || 'Rascunho', when: dr.savedAt, caseNum: '', author: currentProfile?.full_name || '' });
+    });
+  }
+
+  const shown = items
+    .filter(it => !q || `${it.title} ${it.caseNum} ${it.author}`.toLowerCase().includes(q))
+    .sort((a, b) => String(b.when).localeCompare(String(a.when)));
+
+  box.innerHTML = shown.map(it => {
+    if (it.kind === 'saved') {
+      const manage = canManageDoc(it.d, it.c);
+      const tag = it.d.template_slug === 'sentenca_final'
+        ? '<span class="doc-tag doc-tag-final">Sentença final</span>'
+        : `<span class="doc-tag doc-tag-saved">Processo ${esc(it.caseNum || '—')}</span>`;
+      return `
+        <div class="mini-item">
+          <div class="doc-lib-main">
+            <strong>📄 ${esc(it.title)}</strong> ${tag}
+            <span class="muted">${esc(it.author)} · ${esc(fmt(it.when))}</span>
+          </div>
+          <div class="actions-row">
+            <button class="btn-secondary btn-sm" type="button" onclick="openSavedDoc('${esc(it.id)}')">Visualizar</button>
+            ${manage ? `<button class="btn-secondary btn-sm" type="button" onclick="editSavedDoc('${esc(it.id)}')">✏️ Editar</button>
+            <button class="btn-danger btn-sm" type="button" onclick="deleteSavedDoc('${esc(it.id)}')">Excluir</button>` : ''}
+          </div>
+        </div>`;
+    }
+    return `
+      <div class="mini-item">
+        <div class="doc-lib-main">
+          <strong>📝 ${esc(it.title)}</strong> <span class="doc-tag doc-tag-draft">Rascunho · sem processo</span>
+          <span class="muted">Salvo em ${esc(fmt(it.when))} (somente neste navegador)</span>
+        </div>
+        <div class="actions-row">
+          <button class="btn-secondary btn-sm" type="button" onclick="openDraftViewer('${esc(it.id)}')">Visualizar</button>
+          <button class="btn-secondary btn-sm" type="button" onclick="editDocDraft('${esc(it.id)}')">✏️ Editar</button>
+          <button class="btn-danger btn-sm" type="button" onclick="deleteDocDraft('${esc(it.id)}')">Excluir</button>
+        </div>
+      </div>`;
+  }).join('') || '<p class="muted">Nenhum documento encontrado.</p>';
 }
 
 async function toggleTemplateRelease(id, released) {
@@ -2047,7 +2401,7 @@ function switchTab(tab) {
   document.querySelectorAll('#mainNav .tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
   document.getElementById(`tab-${tab}`).classList.remove('hidden');
-  if (tab === 'docs') updatePaperScales();
+  if (tab === 'docs') { updatePaperScales(); loadDocLibrary(); }
   if (tab === 'audit' && hasRole(...MP_ROLES)) loadAuditLogs();
   if (tab === 'design' && hasRole('admin')) fillDesignForm();
 }
