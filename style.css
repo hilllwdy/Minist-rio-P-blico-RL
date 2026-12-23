@@ -94,7 +94,7 @@ body.is-preview .preview-trigger { display: none !important; }
   position: fixed;
   inset: 0;
   background: rgba(15, 23, 42, 0.55);
-  z-index: 90;
+  z-index: 45;
 }
 .nav-menu-btn { flex-shrink: 0; font-size: 18px; padding: 6px 10px; }
 
@@ -116,7 +116,10 @@ body.side-nav-mode .nav-wrapper {
   gap: 10px;
   overflow-y: auto;
 }
-body.side-nav-mode.side-nav-open .nav-wrapper {
+body.side-nav-mode.side-nav-open .nav-wrapper
+body.side-nav-mode.side-nav-open .topbar {
+  z-index: 95;
+}{
   transform: translateX(0);
 }
 body.side-nav-mode .side-nav-header {
