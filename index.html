@@ -17,10 +17,14 @@
 </head>
 <body>
 
+  <!-- BACKDROP DA NAVEGAÇÃO LATERAL ADAPTATIVA -->
+  <div class="nav-backdrop hidden" id="navBackdrop" onclick="closeSideNav()"></div>
+
   <!-- TOPBAR -->
-  <header class="topbar">
+  <header class="topbar" id="topbar">
     <div class="topbar-main">
       <div class="brand">
+        <button class="icon-btn nav-menu-btn hidden" id="btnToggleSideNav" type="button" onclick="toggleSideNav()" aria-label="Abrir menu de navegação" title="Menu">☰</button>
         <div class="brand-crest" id="brandCrest" aria-hidden="true">⚖️</div>
         <img class="brand-logo hidden" id="brandLogo" alt="Logotipo do site" crossorigin="anonymous" />
         <div class="brand-text">
@@ -51,15 +55,25 @@
       </div>
     </div>
 
-    <nav class="nav-tabs" id="mainNav" aria-label="Navegação principal">
-      <button class="tab-btn active" type="button" data-tab="public">Processos Finalizados</button>
-      <button class="tab-btn auth-only hidden" type="button" data-tab="cases">Investigações &amp; Processos</button>
-      <button class="tab-btn auth-only hidden" type="button" data-tab="docs" id="navDocs">Gerador de Documentos</button>
-      <button class="tab-btn mp-only hidden" type="button" data-tab="templates">Editor de Modelos</button>
-      <button class="tab-btn mp-only hidden" type="button" data-tab="audit">Auditoria (Logs)</button>
-      <button class="tab-btn admin-only hidden" type="button" data-tab="admin">Administração &amp; Whitelist</button>
-      <button class="tab-btn admin-only hidden" type="button" data-tab="design">Design do Site</button>
-    </nav>
+    <div class="nav-wrapper" id="navWrapper">
+      <div class="side-nav-header">
+        <strong>Navegação</strong>
+        <button class="close-btn" type="button" onclick="closeSideNav()" aria-label="Fechar menu">&times;</button>
+      </div>
+      <nav class="nav-tabs" id="mainNav" aria-label="Navegação principal">
+        <button class="tab-btn active" type="button" data-tab="public">Processos Finalizados</button>
+        <button class="tab-btn auth-only hidden" type="button" data-tab="cases">Investigações &amp; Processos</button>
+        <button class="tab-btn minister-only hidden" type="button" data-tab="ministers">Área dos Ministros (STF)</button>
+        <button class="tab-btn auth-only hidden" type="button" data-tab="rotation">Rodízio de Ministros</button>
+        <button class="tab-btn auth-only hidden" type="button" data-tab="docs" id="navDocs">Gerador de Documentos</button>
+        <button class="tab-btn auth-only hidden" type="button" data-tab="forum">Fórum</button>
+        <button class="tab-btn auth-only hidden" type="button" data-tab="profile">Perfil</button>
+        <button class="tab-btn mp-only hidden" type="button" data-tab="templates">Editor de Modelos</button>
+        <button class="tab-btn mp-only hidden" type="button" data-tab="audit">Auditoria (Logs)</button>
+        <button class="tab-btn admin-only hidden" type="button" data-tab="admin">Administração &amp; Whitelist</button>
+        <button class="tab-btn admin-only hidden" type="button" data-tab="design">Design do Site</button>
+      </nav>
+    </div>
   </header>
 
   <main class="container">
@@ -72,6 +86,18 @@
           <p class="muted">Consulta pública em tempo real de processos julgados e sentenças definitivas.</p>
         </div>
       </div>
+
+      <div class="filters-bar">
+        <input type="text" id="publicSearchCase" placeholder="Buscar processo concluído por número, investigado, denunciado, relator ou assunto..." oninput="loadPublicCases()" />
+        <select id="publicFilterDivision" onchange="loadPublicCases()">
+          <option value="">Todas as Divisões</option>
+          <option value="CID">FBI - CID</option>
+          <option value="HRT">FBI - HRT</option>
+          <option value="MED">FBI - MED</option>
+          <option value="MP">Ministério Público</option>
+        </select>
+      </div>
+
       <div id="publicCasesGrid" class="cards-grid"></div>
     </section>
 
@@ -86,7 +112,14 @@
       </div>
 
       <div class="filters-bar">
-        <input type="text" id="searchCase" placeholder="Buscar por nº do processo, título ou envolvido..." oninput="renderCases()" />
+        <input type="text" id="searchCase" placeholder="Buscar por nº, investigado, denunciado, relator, promotor, assunto ou palavras-chave..." oninput="renderCases()" />
+        <select id="filterDivision" onchange="renderCases()">
+          <option value="">Todos os Tipos / Divisões</option>
+          <option value="CID">FBI - CID</option>
+          <option value="HRT">FBI - HRT</option>
+          <option value="MED">FBI - MED</option>
+          <option value="MP">Ministério Público</option>
+        </select>
         <select id="filterStatus" onchange="renderCases()">
           <option value="">Todos os Status</option>
           <option value="Aberta">Aberta</option>
@@ -99,12 +132,120 @@
       <div id="casesGrid" class="cards-grid"></div>
     </section>
 
+    <!-- ABA NOVA: ÁREA RESTRITA DOS MINISTROS (STF) -->
+    <section id="tab-ministers" class="tab-panel hidden">
+      <div class="panel-header">
+        <div>
+          <h2>Área Restrita dos Ministros — STF</h2>
+          <p class="muted">Relatorias designadas, acompanhamento de processos em andamento, votações e deliberações privadas.</p>
+        </div>
+        <div class="actions-row">
+          <button class="btn-secondary" type="button" onclick="loadMinistersArea()">Atualizar Painel</button>
+        </div>
+      </div>
+
+      <div class="subtabs-bar" id="ministersSubtabs">
+        <button class="subtab-btn active" type="button" data-subtab="my-cases" onclick="switchMinisterSubtab('my-cases')">Minhas Relatorias</button>
+        <button class="subtab-btn" type="button" data-subtab="all-cases" onclick="switchMinisterSubtab('all-cases')">Todos os Processos</button>
+        <button class="subtab-btn" type="button" data-subtab="voting" onclick="switchMinisterSubtab('voting')">Votações Abertas</button>
+        <button class="subtab-btn" type="button" data-subtab="discussions" onclick="switchMinisterSubtab('discussions')">Discussões Privadas (STF)</button>
+      </div>
+
+      <div id="ministerSub-my-cases" class="minister-subpanel">
+        <div id="ministerMyCasesGrid" class="cards-grid"></div>
+      </div>
+      <div id="ministerSub-all-cases" class="minister-subpanel hidden">
+        <div id="ministerAllCasesGrid" class="cards-grid"></div>
+      </div>
+      <div id="ministerSub-voting" class="minister-subpanel hidden">
+        <div id="ministerVotingGrid" class="cards-grid"></div>
+      </div>
+      <div id="ministerSub-discussions" class="minister-subpanel hidden">
+        <div class="card" style="margin-bottom:14px;">
+          <div class="panel-header" style="margin-bottom:8px;">
+            <h3 style="margin:0;">Iniciar Nova Discussão Privada entre Ministros</h3>
+          </div>
+          <div class="row-2">
+            <div class="field">
+              <label for="mdCaseSelect">Processo (sob sua relatoria)</label>
+              <select id="mdCaseSelect"></select>
+            </div>
+            <div class="field">
+              <label for="mdTitleInput">Título da Deliberação</label>
+              <input type="text" id="mdTitleInput" placeholder="Ex: Dosimetria da pena e análise das provas" />
+            </div>
+          </div>
+          <div style="margin-top:10px;">
+            <button class="btn-primary" type="button" onclick="createMinisterDiscussion()">Abrir Discussão Privada</button>
+          </div>
+        </div>
+        <div id="ministerDiscussionsList" class="mini-list"></div>
+      </div>
+    </section>
+
+    <!-- ABA NOVA: RODÍZIO DE MINISTROS -->
+    <section id="tab-rotation" class="tab-panel hidden">
+      <div class="panel-header">
+        <div>
+          <h2>Rodízio de Ministros — Distribuição Automática de Relatorias</h2>
+          <p class="muted">Fila equilibrada de ministros elegíveis para distribuição automática após denúncia formal do Ministério Público.</p>
+        </div>
+        <div class="actions-row">
+          <button class="btn-primary admin-only hidden" type="button" onclick="openMinisterModal()">+ Adicionar Ministro</button>
+          <button class="btn-secondary" type="button" onclick="loadRotationPanel()">Atualizar Fila</button>
+        </div>
+      </div>
+
+      <div id="nextMinisterBanner" class="card next-minister-banner"></div>
+
+      <div class="admin-grid" style="margin-top:16px;">
+        <div class="card">
+          <h3 style="margin-top:0;">Fila Atual do Rodízio</h3>
+          <div id="rotationQueueList" class="mini-list"></div>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0;">Histórico de Distribuições</h3>
+          <div id="rotationHistoryList" class="mini-list"></div>
+        </div>
+      </div>
+
+      <!-- Configuração de Regras de Votação (Exclusivo Admin Supremo) -->
+      <div class="card admin-only hidden" style="margin-top:16px;">
+        <h3 style="margin-top:0;">Regras de Quórum e Votação do STF (Admin Supremo)</h3>
+        <div class="row-3">
+          <div class="field">
+            <label for="vsMinQuorum">Quórum Mínimo de Ministros</label>
+            <input type="number" id="vsMinQuorum" min="1" max="25" value="3" />
+          </div>
+          <div class="field">
+            <label for="vsMajorityType">Tipo de Maioria</label>
+            <select id="vsMajorityType">
+              <option value="simples">Maioria Simples</option>
+              <option value="absoluta">Maioria Absoluta</option>
+              <option value="dois_tercos">Dois Terços (2/3)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="vsTieBreaker">Critério de Desempate</label>
+            <select id="vsTieBreaker">
+              <option value="relator">Prevalece o voto do Relator</option>
+              <option value="in_dubio_pro_reo">In dubio pro reo (mais favorável ao réu)</option>
+            </select>
+          </div>
+        </div>
+        <div style="margin-top:10px;">
+          <button class="btn-primary" type="button" onclick="saveVotingSettings()">Salvar Regras de Votação</button>
+        </div>
+      </div>
+    </section>
+
     <!-- ABA 3: GERADOR DE DOCUMENTOS -->
     <section id="tab-docs" class="tab-panel hidden">
       <div class="panel-header">
         <div>
           <h2>Gerador Oficial de Documentos</h2>
-          <p class="muted">Preencha, vincule a um processo ou exporte em PDF (A4) e JPG.</p>
+          <p class="muted">Preencha, vincule a um processo ou exporte em PDF (A4) e JPG. Os modelos exibidos respeitam o seu cargo.</p>
         </div>
         <div class="actions-row">
           <button class="btn-secondary" type="button" onclick="saveDocDraft()">Salvar Rascunho</button>
@@ -220,6 +361,156 @@
       </div>
     </section>
 
+    <!-- ABA NOVA: FÓRUM ONLINE & CHAT PRIVADO -->
+    <section id="tab-forum" class="tab-panel hidden">
+      <div class="panel-header">
+        <div>
+          <h2>Fórum Online &amp; Interação</h2>
+          <p class="muted">Publicações em tempo real, seguidores e mensagens privadas seguras.</p>
+        </div>
+      </div>
+
+      <div class="subtabs-bar" id="forumSubtabs">
+        <button class="subtab-btn active" type="button" data-subtab="feed" onclick="switchForumSubtab('feed')">Feed de Publicações</button>
+        <button class="subtab-btn" type="button" data-subtab="people" onclick="switchForumSubtab('people')">Usuários &amp; Seguidores</button>
+        <button class="subtab-btn" type="button" data-subtab="chat" onclick="switchForumSubtab('chat')">Chat Privado <span class="badge-inline hidden" id="chatUnreadBadge">0</span></button>
+      </div>
+
+      <!-- Feed -->
+      <div id="forumSub-feed" class="forum-subpanel">
+        <div class="card form-stack" style="margin-bottom:16px;">
+          <textarea id="newPostContent" rows="3" placeholder="Compartilhe uma atualização, comunicado ou discussão no fórum..."></textarea>
+          <div class="actions-row" style="justify-content:flex-end;">
+            <button class="btn-primary" type="button" onclick="createForumPost()">Publicar</button>
+          </div>
+        </div>
+        <div id="forumPostsList" class="stack-list"></div>
+      </div>
+
+      <!-- Usuários & Seguidores -->
+      <div id="forumSub-people" class="forum-subpanel hidden">
+        <div class="admin-grid">
+          <div class="card">
+            <h3 style="margin-top:0;">Meus Seguidores (<span id="followersCount">0</span>)</h3>
+            <div id="myFollowersList" class="mini-list"></div>
+          </div>
+          <div class="card">
+            <h3 style="margin-top:0;">Seguindo (<span id="followingCount">0</span>)</h3>
+            <div id="myFollowingList" class="mini-list"></div>
+          </div>
+        </div>
+        <div class="card" style="margin-top:16px;">
+          <h3 style="margin-top:0;">Todos os Usuários Cadastrados</h3>
+          <input type="text" id="peopleSearch" placeholder="Buscar usuário por nome ou cargo..." oninput="renderPeopleDirectory()" style="margin-bottom:10px;" />
+          <div id="peopleDirectoryList" class="mini-list"></div>
+        </div>
+      </div>
+
+      <!-- Chat Privado -->
+      <div id="forumSub-chat" class="forum-subpanel hidden">
+        <div class="chat-layout" id="chatLayout">
+          <aside class="chat-sidebar card">
+            <div class="chat-sidebar-head">
+              <strong>Conversas</strong>
+              <select id="chatInviteSelect" onchange="inviteToPrivateChat(this.value); this.value='';">
+                <option value="">+ Convidar usuário...</option>
+              </select>
+            </div>
+            <div id="chatConvList" class="chat-conv-list"></div>
+          </aside>
+
+          <section class="chat-main card" id="chatMainArea">
+            <div class="chat-empty-state" id="chatEmptyState">
+              Selecione uma conversa à esquerda ou convide um usuário para iniciar um chat privado.
+            </div>
+            <div class="chat-active-wrap hidden" id="chatActiveWrap">
+              <div class="chat-header">
+                <div class="actions-row">
+                  <button class="btn-secondary btn-sm chat-back-btn" type="button" onclick="backToChatList()">← Voltar</button>
+                  <div>
+                    <strong id="chatPeerName">Conversa</strong>
+                    <div class="muted" id="chatPeerStatus" style="margin:0;font-size:11.5px;"></div>
+                  </div>
+                </div>
+                <div class="actions-row">
+                  <button class="btn-danger btn-sm" type="button" onclick="leaveActiveConversation()">Sair da conversa</button>
+                </div>
+              </div>
+              <div id="chatInviteBanner" class="edit-banner hidden" style="margin:8px 0;">
+                <span>Você foi convidado para esta conversa privada.</span>
+                <div class="actions-row">
+                  <button class="btn-primary btn-sm" type="button" onclick="respondChatInvite('accepted')">Aceitar</button>
+                  <button class="btn-danger btn-sm" type="button" onclick="respondChatInvite('declined')">Recusar</button>
+                </div>
+              </div>
+              <div class="chat-messages" id="chatMessagesList"></div>
+              <form class="chat-composer" id="chatComposerForm" onsubmit="sendPrivateMessage(event)">
+                <label class="btn-secondary btn-sm" for="chatImageInput" title="Enviar imagem JPG ou PNG">📷</label>
+                <input class="sr-only-input" type="file" id="chatImageInput" accept="image/png,image/jpeg,.png,.jpg,.jpeg" onchange="onChatImageSelected(this)" />
+                <input type="text" id="chatMessageInput" placeholder="Digite sua mensagem..." autocomplete="off" />
+                <button class="btn-primary" type="submit">Enviar</button>
+              </form>
+              <div id="chatPendingImgBar" class="muted hidden" style="font-size:11.5px;margin-top:4px;"></div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <!-- ABA NOVA: PERFIL DO USUÁRIO -->
+    <section id="tab-profile" class="tab-panel hidden">
+      <div class="panel-header">
+        <div>
+          <h2>Meu Perfil</h2>
+          <p class="muted">Gerencie suas informações pessoais, formação acadêmica e música do perfil.</p>
+        </div>
+      </div>
+
+      <div class="admin-grid">
+        <div class="card form-stack">
+          <h3 style="margin-top:0;">Editar Informações</h3>
+          <form id="profileForm" onsubmit="saveMyProfile(event)" class="form-stack">
+            <div class="row-2">
+              <div class="field">
+                <label for="profName">Nome</label>
+                <input type="text" id="profName" required />
+              </div>
+              <div class="field">
+                <label for="profAge">Idade</label>
+                <input type="number" id="profAge" min="13" max="120" placeholder="Ex: 28" />
+              </div>
+            </div>
+            <div class="row-2">
+              <div class="field">
+                <label for="profCountry">País</label>
+                <input type="text" id="profCountry" placeholder="Ex: Brasil / Estados Unidos" />
+              </div>
+              <div class="field">
+                <label for="profEducation">Formação Acadêmica</label>
+                <input type="text" id="profEducation" placeholder="Ex: Direito — Universidade..." />
+              </div>
+            </div>
+            <div class="field">
+              <label for="profBio">Biografia</label>
+              <textarea id="profBio" rows="4" placeholder="Conte um pouco sobre você e sua trajetória..."></textarea>
+            </div>
+            <div class="field">
+              <label for="profMusic">Link de Música (Spotify ou YouTube)</label>
+              <input type="url" id="profMusic" placeholder="https://open.spotify.com/track/... ou https://www.youtube.com/watch?v=..." />
+            </div>
+            <div>
+              <button type="submit" class="btn-primary" id="btnSaveProfile">Salvar Perfil</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card" id="myProfilePreviewCard">
+          <h3 style="margin-top:0;">Visualização do Perfil</h3>
+          <div id="myProfilePreviewBody"></div>
+        </div>
+      </div>
+    </section>
+
     <!-- ABA 4: EDITOR DE MODELOS (MP / DONA) -->
     <section id="tab-templates" class="tab-panel hidden">
       <div class="panel-header">
@@ -278,7 +569,7 @@
               </div>
               <div class="field">
                 <label for="wlDivision">Divisão / Órgão</label>
-                <input type="text" id="wlDivision" placeholder="Ex: CID, MP, OAB" />
+                <input type="text" id="wlDivision" placeholder="Ex: CID, MP, STF, OAB" />
               </div>
             </div>
             <div class="field">
@@ -602,6 +893,93 @@
           <button type="button" class="btn-secondary" onclick="closeModal('editCaseModal')">Cancelar</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- MODAL: ADICIONAR / EDITAR MINISTRO NO RODÍZIO (ADMIN SUPREMO) -->
+  <div class="modal hidden" id="ministerModal" onclick="onModalBackdropClick(event, 'ministerModal')">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="ministerModalTitle">Ministro no Rodízio</h3>
+        <button class="close-btn" type="button" onclick="closeModal('ministerModal')">&times;</button>
+      </div>
+      <form id="ministerForm" onsubmit="saveMinisterRotation(event)" class="form-stack">
+        <input type="hidden" id="mrId" />
+        <div class="field">
+          <label for="mrName">Nome do Ministro</label>
+          <input type="text" id="mrName" required placeholder="Nome completo do Ministro" />
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label for="mrBadge">Matrícula Ministerial (padrão MIN-AAAA-NNNN)</label>
+            <input type="text" id="mrBadge" required placeholder="Ex: MIN-2026-0001" />
+          </div>
+          <div class="field">
+            <label for="mrUserSelect">Vincular a Usuário Ministro (opcional)</label>
+            <select id="mrUserSelect">
+              <option value="">-- Sem usuário cadastrado --</option>
+            </select>
+          </div>
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label for="mrCount">Quantidade de Relatorias Anteriores</label>
+            <input type="number" id="mrCount" min="0" value="0" required />
+          </div>
+          <div class="field">
+            <label for="mrOrder">Posição na Fila</label>
+            <input type="number" id="mrOrder" min="0" value="0" required />
+          </div>
+        </div>
+        <label style="display:flex;align-items:center;gap:6px;font-weight:500;">
+          <input type="checkbox" id="mrActive" checked style="width:auto;" />
+          Ativo no rodízio automático
+        </label>
+        <div class="actions-row">
+          <button type="submit" class="btn-primary">Salvar Ministro</button>
+          <button type="button" class="btn-secondary" onclick="closeModal('ministerModal')">Cancelar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: DISCUSSÃO PRIVADA ENTRE MINISTROS -->
+  <div class="modal hidden" id="ministerDiscussionModal" onclick="onModalBackdropClick(event, 'ministerDiscussionModal')">
+    <div class="modal-box modal-xl">
+      <div class="modal-header">
+        <h3 id="mdModalTitle">Discussão Privada — STF</h3>
+        <button class="close-btn" type="button" onclick="closeModal('ministerDiscussionModal')">&times;</button>
+      </div>
+      <div class="chat-messages" id="mdMessagesList" style="max-height:52dvh;"></div>
+      <form class="chat-composer" onsubmit="sendMinisterDiscussionMsg(event)" style="margin-top:10px;">
+        <label class="btn-secondary btn-sm" for="mdImageInput" title="Anexar imagem JPG ou PNG">📷</label>
+        <input class="sr-only-input" type="file" id="mdImageInput" accept="image/png,image/jpeg,.png,.jpg,.jpeg" onchange="onMdImageSelected(this)" />
+        <input type="text" id="mdMessageInput" placeholder="Registrar manifestação privada para os Ministros..." autocomplete="off" />
+        <button class="btn-primary" type="submit">Enviar</button>
+      </form>
+      <div id="mdPendingImgBar" class="muted hidden" style="font-size:11.5px;margin-top:4px;"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: VISUALIZAR PERFIL DE OUTRO USUÁRIO -->
+  <div class="modal hidden" id="userProfileModal" onclick="onModalBackdropClick(event, 'userProfileModal')">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="upModalTitle">Perfil do Usuário</h3>
+        <button class="close-btn" type="button" onclick="closeModal('userProfileModal')">&times;</button>
+      </div>
+      <div id="upModalBody"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: AUDITORIA DE EDIÇÃO DE MENSAGEM PRIVADA -->
+  <div class="modal hidden" id="messageAuditModal" onclick="onModalBackdropClick(event, 'messageAuditModal')">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>Histórico de Edições da Mensagem</h3>
+        <button class="close-btn" type="button" onclick="closeModal('messageAuditModal')">&times;</button>
+      </div>
+      <div id="messageAuditBody" class="mini-list"></div>
     </div>
   </div>
 
