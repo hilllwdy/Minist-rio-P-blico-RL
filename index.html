@@ -457,12 +457,12 @@
       </div>
     </section>
 
-    <!-- ABA NOVA: PERFIL DO USUÁRIO -->
+    <!-- ABA NOVA: PERFIL DO USUÁRIO (COM AVATAR + GALERIA DE FOTOS) -->
     <section id="tab-profile" class="tab-panel hidden">
       <div class="panel-header">
         <div>
           <h2>Meu Perfil</h2>
-          <p class="muted">Gerencie suas informações pessoais, formação acadêmica e música do perfil.</p>
+          <p class="muted">Gerencie sua foto de perfil, galeria de fotos, informações pessoais, formação acadêmica e música.</p>
         </div>
       </div>
 
@@ -470,6 +470,21 @@
         <div class="card form-stack">
           <h3 style="margin-top:0;">Editar Informações</h3>
           <form id="profileForm" onsubmit="saveMyProfile(event)" class="form-stack">
+            <div class="field">
+              <label>Foto de Perfil (Avatar — JPG, PNG ou WEBP, até 5 MB)</label>
+              <div class="profile-avatar-row">
+                <div id="profAvatarPreview" class="profile-avatar-lg profile-avatar-placeholder">?</div>
+                <div class="form-stack" style="flex:1;gap:6px;">
+                  <div class="actions-row">
+                    <label class="btn-secondary btn-sm" for="profAvatarFile">📷 Escolher Foto</label>
+                    <button class="btn-danger btn-sm" type="button" id="btnRemoveAvatar" onclick="removeMyAvatar()">Remover Foto</button>
+                  </div>
+                  <input class="sr-only-input" type="file" id="profAvatarFile" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" onchange="onProfileAvatarSelected(this)" />
+                  <span class="muted" id="profAvatarStatus" style="font-size:11.5px;">Nenhuma foto de perfil definida.</span>
+                </div>
+              </div>
+            </div>
+
             <div class="row-2">
               <div class="field">
                 <label for="profName">Nome</label>
@@ -508,6 +523,30 @@
           <h3 style="margin-top:0;">Visualização do Perfil</h3>
           <div id="myProfilePreviewBody"></div>
         </div>
+      </div>
+
+      <!-- GALERIA DE FOTOS DO PERFIL -->
+      <div class="card" style="margin-top:18px;">
+        <div class="panel-header" style="margin-bottom:10px;">
+          <div>
+            <h3 style="margin:0;">Minha Galeria de Fotos</h3>
+            <p class="muted">Adicione fotos ao seu perfil (JPG, PNG ou WEBP — até 5 MB cada). Outros membros podem vê-las ao abrir seu perfil.</p>
+          </div>
+        </div>
+        <div class="row-2" style="align-items:end;margin-bottom:12px;">
+          <div class="field">
+            <label for="profGalleryCaption">Legenda (opcional — aplicada às próximas fotos enviadas)</label>
+            <input type="text" id="profGalleryCaption" maxlength="160" placeholder="Ex: Cerimônia no STF, Gabinete..." />
+          </div>
+          <div class="field">
+            <label class="file-dropzone file-dropzone-compact" for="profGalleryFiles">
+              <span class="dropzone-title">+ Adicionar Fotos à Galeria</span>
+            </label>
+            <input class="sr-only-input" type="file" id="profGalleryFiles" multiple accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" onchange="uploadProfileGalleryPhotos(this)" />
+          </div>
+        </div>
+        <div id="profGalleryStatus" class="upload-status hidden" style="margin-bottom:10px;"></div>
+        <div id="myProfileGalleryGrid" class="profile-gallery-grid"></div>
       </div>
     </section>
 
