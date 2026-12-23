@@ -241,14 +241,13 @@ function applyRoleVisibility() {
 // ============================================================================
 // NAVEGAÇÃO ADAPTATIVA (HORIZONTAL -> LATERAL QUANDO FALTA ESPAÇO)
 // ============================================================================
+let navResizeTimer = null;
 function setupAdaptiveNav() {
   evaluateAdaptiveNav();
-  window.addEventListener('resize', evaluateAdaptiveNav);
-  if (typeof ResizeObserver !== 'undefined') {
-    const ro = new ResizeObserver(() => evaluateAdaptiveNav());
-    const topbar = document.getElementById('topbar');
-    if (topbar) ro.observe(topbar);
-  }
+  window.addEventListener('resize', () => {
+    clearTimeout(navResizeTimer);
+    navResizeTimer = setTimeout(evaluateAdaptiveNav, 120);
+  });
 }
 
 function evaluateAdaptiveNav() {
@@ -256,12 +255,29 @@ function evaluateAdaptiveNav() {
   if (!nav) return;
   if (document.body.classList.contains('side-nav-open')) return;
 
-  // Em celulares ou telas estreitas, ativa navegação lateral automaticamente
   if (window.innerWidth <= 820) {
     document.body.classList.add('side-nav-mode');
     return;
   }
 
+  const wrapper = document.getElementById('navWrapper');
+  if (wrapper) wrapper.style.transition = 'none';
+
+  document.body.classList.remove('side-nav-mode', 'side-nav-open');
+  const visibleButtons = Array.from(nav.querySelectorAll('.tab-btn:not(.hidden)'));
+  const totalWidth = visibleButtons.reduce((sum, btn) => sum + btn.offsetWidth + 8, 0);
+  const availWidth = nav.clientWidth || (window.innerWidth - 40);
+
+  if (totalWidth > availWidth + 4) {
+    document.body.classList.add('side-nav-mode');
+  } else {
+    document.getElementById('navBackdrop')?.classList.add('hidden');
+  }
+
+  requestAnimationFrame(() => {
+    if (wrapper) wrapper.style.transition = '';
+  });
+}
   // Mede o espaço horizontal real necessário pelas abas visíveis
   const wasSide = document.body.classList.contains('side-nav-mode');
   if (wasSide) document.body.classList.remove('side-nav-mode', 'side-nav-open');
