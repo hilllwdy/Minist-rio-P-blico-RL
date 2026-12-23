@@ -72,6 +72,10 @@ let privateMembers = [];
 let activeConversationId = null;
 let activeConversationMessages = [];
 let pendingChatImageFile = null;
+let allProfilePhotos = [];
+let pendingAvatarFile = null;
+let pendingAvatarPreviewUrl = null;
+let pendingAvatarRemove = false;
 
 // Fila acumulativa e ilimitada de anexos da Nova Investigação
 let pendingCaseFiles = [];
@@ -389,7 +393,8 @@ async function onUserLoggedIn(user) {
     loadDocLibrary(),
     loadRotationPanel(),
     loadForumAll(),
-    loadPrivateConversations()
+    loadPrivateConversations(),
+    loadProfilePhotos()
   ];
   if (hasRole('ministro', 'admin')) tasks.push(loadMinistersArea());
   if (hasRole(...MP_ROLES)) tasks.push(loadAuditLogs());
@@ -535,6 +540,9 @@ function setupRealtime() {
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'user_follows' }, () => {
       if (currentUser) loadFollows();
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'profile_photos' }, () => {
+      if (currentUser) loadProfilePhotos();
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'private_conversations' }, () => {
       if (currentUser) loadPrivateConversations();
@@ -1890,15 +1898,179 @@ function buildSafeMusicEmbed(rawUrl) {
   return '<p class="muted" style="font-size:12px;">Link de música não reconhecido (use um link válido do Spotify ou YouTube).</p>';
 }
 
+function getProfileInitials(name) {
+  const parts = String(name || '?').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+function avatarHtml(p, sizeClass = 'profile-avatar-sm') {
+  if (p?.avatar_url) {
+    return `<img class="${sizeClass}" src="${esc(p.avatar_url)}" alt="${esc(p.full_name || 'Foto')}" />`;
+  }
+  return `<span class="${sizeClass} profile-avatar-placeholder">${esc(getProfileInitials(p?.full_name))}</span>`;
+}
+
+function isProfileImageFile(file) {
+  if (!file) return false;
+  const okType = /^image\/(png|jpeg|webp)$/.test(file.type) || /\.(png|jpe?g|webp)$/i.test(file.name);
+  if (!okType) {
+    alert(`Formato não suportado em "${file.name}". Use PNG, JPG ou WEBP.`);
+    return false;
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    alert(`A imagem "${file.name}" excede o limite de 5 MB.`);
+    return false;
+  }
+  return true;
+}
+
+function updateAvatarPreviewUI(url, name) {
+  const box = document.getElementById('profAvatarPreview');
+  if (!box) return;
+  if (url) {
+    box.classList.remove('profile-avatar-placeholder');
+    box.innerHTML = `<img src="${esc(url)}" alt="Foto de perfil" style="width:100%;height:100%;object-fit:cover;display:block;" />`;
+  } else {
+    box.classList.add('profile-avatar-placeholder');
+    box.textContent = getProfileInitials(name);
+  }
+}
+
+function onProfileAvatarSelected(input) {
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file || !isProfileImageFile(file)) return;
+  if (pendingAvatarPreviewUrl) URL.revokeObjectURL(pendingAvatarPreviewUrl);
+  pendingAvatarFile = file;
+  pendingAvatarRemove = false;
+  pendingAvatarPreviewUrl = URL.createObjectURL(file);
+  updateAvatarPreviewUI(pendingAvatarPreviewUrl, currentProfile?.full_name);
+  document.getElementById('profAvatarStatus').textContent = `Nova foto selecionada: ${file.name} (clique em Salvar Perfil).`;
+}
+
+function removeMyAvatar() {
+  if (pendingAvatarPreviewUrl) { URL.revokeObjectURL(pendingAvatarPreviewUrl); pendingAvatarPreviewUrl = null; }
+  pendingAvatarFile = null;
+  pendingAvatarRemove = true;
+  updateAvatarPreviewUI(null, currentProfile?.full_name);
+  document.getElementById('profAvatarStatus').textContent = 'Foto de perfil será removida ao salvar.';
+}
+
+async function loadProfilePhotos() {
+  if (!currentUser) return;
+  const { data } = await sb.from('profile_photos').select('*').order('created_at', { ascending: false });
+  allProfilePhotos = data || [];
+  renderMyProfileGallery();
+  if (currentProfile) renderProfileCard(currentProfile, 'myProfilePreviewBody');
+}
+
+function renderMyProfileGallery() {
+  const grid = document.getElementById('myProfileGalleryGrid');
+  if (!grid || !currentUser) return;
+  const mine = allProfilePhotos.filter(ph => ph.user_id === currentUser.id);
+  if (mine.length === 0) {
+    grid.innerHTML = '<p class="muted" style="grid-column:1 / -1;">Você ainda não adicionou fotos à sua galeria.</p>';
+    return;
+  }
+  grid.innerHTML = mine.map(ph => `
+    <div class="profile-photo-card">
+      <img class="profile-photo-img" src="${esc(ph.photo_url)}" alt="${esc(ph.caption || 'Foto do perfil')}" onclick="openProfilePhotoLightbox('${esc(currentUser.id)}', '${esc(ph.id)}')" />
+      <div class="profile-photo-footer">
+        <span class="profile-photo-caption" title="${esc(ph.caption || '')}">${esc(ph.caption || new Date(ph.created_at).toLocaleDateString('pt-BR'))}</span>
+        <button class="btn-danger btn-sm" type="button" style="padding:3px 7px;" title="Excluir foto" onclick="deleteProfilePhoto('${esc(ph.id)}')">&times;</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+async function uploadProfileGalleryPhotos(input) {
+  const files = Array.from(input.files || []);
+  input.value = '';
+  if (!files.length || !currentUser) return;
+
+  const caption = (document.getElementById('profGalleryCaption')?.value || '').trim() || null;
+  const statusEl = document.getElementById('profGalleryStatus');
+  const valid = files.filter(isProfileImageFile);
+  if (!valid.length) return;
+
+  statusEl.classList.remove('hidden');
+  const failed = [];
+  try {
+    for (let i = 0; i < valid.length; i++) {
+      const f = valid[i];
+      statusEl.textContent = `Enviando foto ${i + 1} de ${valid.length}: ${f.name}...`;
+      const ext = (f.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const path = `${currentUser.id}/gallery_${Date.now()}_${i}.${ext}`;
+      const { error: upErr } = await sb.storage.from('profile-media').upload(path, f, { contentType: f.type || undefined });
+      if (upErr) {
+        failed.push(`${f.name} (${upErr.message})`);
+        continue;
+      }
+      const photoUrl = sb.storage.from('profile-media').getPublicUrl(path).data.publicUrl;
+      const { error: dbErr } = await sb.from('profile_photos').insert({
+        user_id: currentUser.id,
+        photo_url: photoUrl,
+        photo_path: path,
+        caption
+      });
+      if (dbErr) failed.push(`${f.name} (${dbErr.message})`);
+    }
+  } finally {
+    statusEl.classList.add('hidden');
+    statusEl.textContent = '';
+  }
+
+  if (document.getElementById('profGalleryCaption')) document.getElementById('profGalleryCaption').value = '';
+  if (failed.length) {
+    alert(`Algumas fotos não puderam ser enviadas (verifique se executou o SQL de fotos do perfil no Supabase):\n- ${failed.join('\n- ')}`);
+  }
+  await loadProfilePhotos();
+}
+
+async function deleteProfilePhoto(photoId) {
+  const ph = allProfilePhotos.find(x => x.id === photoId);
+  if (!ph || !confirm('Excluir esta foto da galeria?')) return;
+  if (ph.photo_path) await sb.storage.from('profile-media').remove([ph.photo_path]);
+  const { error } = await sb.from('profile_photos').delete().eq('id', photoId);
+  if (error) return alert('Erro ao excluir foto: ' + error.message);
+  await loadProfilePhotos();
+}
+
+function openProfilePhotoLightbox(userId, photoId) {
+  const photos = allProfilePhotos.filter(ph => ph.user_id === userId);
+  const idx = photos.findIndex(ph => ph.id === photoId);
+  if (idx < 0) return;
+  activeImageItems = photos.map((ph, i) => ({
+    id: ph.id,
+    orderNum: i + 1,
+    file_name: ph.caption || `Foto ${i + 1}`,
+    signedUrl: ph.photo_url
+  }));
+  activeLightboxIndex = idx;
+  renderLightbox();
+  openModal('imageLightboxModal');
+}
+
 function loadMyProfileForm() {
   if (!currentProfile) return;
+  pendingAvatarFile = null;
+  pendingAvatarRemove = false;
+  if (pendingAvatarPreviewUrl) { URL.revokeObjectURL(pendingAvatarPreviewUrl); pendingAvatarPreviewUrl = null; }
+
   document.getElementById('profName').value = currentProfile.full_name || '';
   document.getElementById('profAge').value = currentProfile.age ?? '';
   document.getElementById('profCountry').value = currentProfile.country || '';
   document.getElementById('profEducation').value = currentProfile.education || '';
   document.getElementById('profBio').value = currentProfile.bio || '';
   document.getElementById('profMusic').value = currentProfile.music_url || '';
+
+  updateAvatarPreviewUI(currentProfile.avatar_url || null, currentProfile.full_name);
+  const avStatus = document.getElementById('profAvatarStatus');
+  if (avStatus) avStatus.textContent = currentProfile.avatar_url ? 'Foto de perfil ativa.' : 'Nenhuma foto de perfil definida.';
   renderProfileCard(currentProfile, 'myProfilePreviewBody');
+  renderMyProfileGallery();
 }
 
 function renderProfileCard(p, targetId) {
@@ -1906,10 +2078,14 @@ function renderProfileCard(p, targetId) {
   if (!el || !p) return;
   const followers = userFollows.filter(f => f.following_id === p.id).length;
   const following = userFollows.filter(f => f.follower_id === p.id).length;
+  const photos = allProfilePhotos.filter(ph => ph.user_id === p.id);
   el.innerHTML = `
-    <div>
-      <strong style="font-size:16px;color:var(--accent);">${esc(p.full_name)}</strong>
-      <div class="muted">${esc((p.roles || []).map(roleLabel).join(' · '))} · <code class="badge-code">${esc(p.badge_number || '—')}</code></div>
+    <div class="profile-head-row">
+      ${avatarHtml(p, 'profile-avatar-lg')}
+      <div>
+        <strong style="font-size:16px;color:var(--accent);">${esc(p.full_name)}</strong>
+        <div class="muted">${esc((p.roles || []).map(roleLabel).join(' · '))} · <code class="badge-code">${esc(p.badge_number || '—')}</code></div>
+      </div>
     </div>
     <div class="profile-meta-grid">
       <div><strong>Idade:</strong> ${p.age ? esc(p.age + ' anos') : 'Não informada'}</div>
@@ -1923,31 +2099,77 @@ function renderProfileCard(p, targetId) {
       <p style="white-space:pre-wrap;margin:4px 0;font-size:13px;">${esc(p.bio || 'Sem biografia cadastrada.')}</p>
     </div>
     ${p.music_url ? buildSafeMusicEmbed(p.music_url) : ''}
+    ${photos.length > 0 ? `
+      <div class="profile-preview-gallery">
+        <strong>Fotos (${photos.length})</strong>
+        <div class="profile-gallery-grid">
+          ${photos.map(ph => `
+            <div class="profile-photo-card">
+              <img class="profile-photo-img" src="${esc(ph.photo_url)}" alt="${esc(ph.caption || 'Foto')}" onclick="openProfilePhotoLightbox('${esc(p.id)}', '${esc(ph.id)}')" />
+              ${ph.caption ? `<div class="profile-photo-footer"><span class="profile-photo-caption" title="${esc(ph.caption)}">${esc(ph.caption)}</span></div>` : ''}
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    ` : ''}
   `;
 }
 
 async function saveMyProfile(e) {
   e.preventDefault();
+  const btn = document.getElementById('btnSaveProfile');
   const musicUrl = document.getElementById('profMusic').value.trim();
   if (musicUrl && !buildSafeMusicEmbed(musicUrl).includes('<iframe')) {
     return alert('Insira um link válido do Spotify (open.spotify.com/...) ou do YouTube (youtube.com/watch?v=... ou youtu.be/...).');
   }
-  const ageVal = document.getElementById('profAge').value;
-  const payload = {
-    full_name: document.getElementById('profName').value.trim(),
-    age: ageVal ? Number(ageVal) : null,
-    country: document.getElementById('profCountry').value.trim() || null,
-    education: document.getElementById('profEducation').value.trim() || null,
-    bio: document.getElementById('profBio').value.trim() || null,
-    music_url: musicUrl || null
-  };
-  const { data, error } = await sb.from('profiles').update(payload).eq('id', currentUser.id).select().single();
-  if (error) return alert('Erro ao salvar perfil: ' + error.message);
-  currentProfile = data;
-  await loadProfiles();
-  renderProfileCard(currentProfile, 'myProfilePreviewBody');
-  applyRoleVisibility();
-  alert('Perfil atualizado com sucesso!');
+
+  btn.disabled = true;
+  btn.textContent = 'Salvando...';
+  try {
+    const oldPath = currentProfile?.avatar_path || null;
+    let avatarUrl = pendingAvatarRemove ? null : (currentProfile?.avatar_url || null);
+    let avatarPath = pendingAvatarRemove ? null : oldPath;
+
+    if (pendingAvatarFile) {
+      const ext = (pendingAvatarFile.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const path = `${currentUser.id}/avatar_${Date.now()}.${ext}`;
+      const { error: upErr } = await sb.storage.from('profile-media').upload(path, pendingAvatarFile, { contentType: pendingAvatarFile.type || undefined });
+      if (upErr) return alert('Erro ao enviar foto de perfil (execute o SQL de fotos no Supabase): ' + upErr.message);
+      avatarUrl = sb.storage.from('profile-media').getPublicUrl(path).data.publicUrl;
+      avatarPath = path;
+    }
+
+    const ageVal = document.getElementById('profAge').value;
+    const payload = {
+      full_name: document.getElementById('profName').value.trim(),
+      age: ageVal ? Number(ageVal) : null,
+      country: document.getElementById('profCountry').value.trim() || null,
+      education: document.getElementById('profEducation').value.trim() || null,
+      bio: document.getElementById('profBio').value.trim() || null,
+      music_url: musicUrl || null,
+      avatar_url: avatarUrl,
+      avatar_path: avatarPath
+    };
+    const { data, error } = await sb.from('profiles').update(payload).eq('id', currentUser.id).select().single();
+    if (error) return alert('Erro ao salvar perfil: ' + error.message);
+
+    if (oldPath && oldPath !== avatarPath) {
+      await sb.storage.from('profile-media').remove([oldPath]);
+    }
+
+    pendingAvatarFile = null;
+    pendingAvatarRemove = false;
+    if (pendingAvatarPreviewUrl) { URL.revokeObjectURL(pendingAvatarPreviewUrl); pendingAvatarPreviewUrl = null; }
+
+    currentProfile = data;
+    await loadProfiles();
+    loadMyProfileForm();
+    applyRoleVisibility();
+    alert('Perfil atualizado com sucesso!');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Salvar Perfil';
+  }
 }
 
 function openUserProfileModal(userId) {
@@ -1994,11 +2216,14 @@ function renderForumPosts() {
     return `
       <article class="card forum-post-card">
         <div class="forum-post-head">
-          <div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            ${avatarHtml(getProfile(post.author_id), 'profile-avatar-sm')}
+            <div>
             <button class="forum-author-btn" type="button" onclick="openUserProfileModal('${esc(post.author_id)}')">${esc(getProfileName(post.author_id))}</button>
             <div class="muted" style="margin:2px 0 0;font-size:11.5px;">
               ${esc(new Date(post.created_at).toLocaleString('pt-BR'))}
               ${post.edited_at ? ` · editado em ${esc(new Date(post.edited_at).toLocaleString('pt-BR'))}` : ''}
+            </div>
             </div>
           </div>
           ${isMine || hasRole('admin') ? `
@@ -3739,7 +3964,7 @@ function switchTab(tab) {
   if (tab === 'rotation') loadRotationPanel();
   if (tab === 'ministers' && hasRole('ministro', 'admin')) loadMinistersArea();
   if (tab === 'forum') { loadForumAll(); loadPrivateConversations(); }
-  if (tab === 'profile') loadMyProfileForm();
+  if (tab === 'profile') { loadMyProfileForm(); loadProfilePhotos(); }
   if (tab === 'audit' && hasRole(...MP_ROLES)) loadAuditLogs();
   if (tab === 'design' && hasRole('admin')) fillDesignForm();
 }
