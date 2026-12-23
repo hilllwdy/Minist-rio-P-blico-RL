@@ -94,7 +94,6 @@ body.is-preview .preview-trigger { display: none !important; }
   position: fixed;
   inset: 0;
   background: rgba(15, 23, 42, 0.55);
-  backdrop-filter: blur(2px);
   z-index: 90;
 }
 .nav-menu-btn { flex-shrink: 0; font-size: 18px; padding: 6px 10px; }
