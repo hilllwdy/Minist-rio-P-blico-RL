@@ -62,6 +62,9 @@ body.is-preview .preview-trigger { display: none !important; }
 }
 .brand-sub { font-size: 11px; color: #cbd5e1; display: block; }
 
+.nav-wrapper { width: 100%; }
+.side-nav-header { display: none; }
+
 .nav-tabs {
   display: flex;
   gap: 6px;
@@ -85,6 +88,60 @@ body.is-preview .preview-trigger { display: none !important; }
   flex-shrink: 0;
 }
 .tab-btn.active, .tab-btn:hover { background: var(--gold); color: #141a24; border-color: var(--gold); }
+
+/* NAVEGAÇÃO LATERAL ADAPTATIVA (ATIVADA AUTOMATICAMENTE QUANDO HÁ OVERFLOW OU EM TELAS MENORES) */
+.nav-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.55);
+  backdrop-filter: blur(2px);
+  z-index: 90;
+}
+.nav-menu-btn { flex-shrink: 0; font-size: 18px; padding: 6px 10px; }
+
+body.side-nav-mode .nav-menu-btn { display: inline-flex !important; }
+body.side-nav-mode .nav-wrapper {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: min(290px, 84vw);
+  background: var(--accent);
+  z-index: 95;
+  padding: max(14px, env(safe-area-inset-top)) 14px max(20px, env(safe-area-inset-bottom));
+  box-shadow: 6px 0 28px rgba(0, 0, 0, 0.35);
+  transform: translateX(-105%);
+  transition: transform 0.22s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+}
+body.side-nav-mode.side-nav-open .nav-wrapper {
+  transform: translateX(0);
+}
+body.side-nav-mode .side-nav-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255,255,255,0.16);
+  color: #fff;
+  font-size: 14px;
+}
+body.side-nav-mode .side-nav-header .close-btn { color: #fff; }
+body.side-nav-mode .nav-tabs {
+  flex-direction: column;
+  overflow-x: visible;
+  gap: 6px;
+}
+body.side-nav-mode .nav-tabs .tab-btn {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  padding: 10px 12px;
+  white-space: normal;
+}
 
 .topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .user-badge {
@@ -133,6 +190,36 @@ button:disabled { opacity: 0.6; cursor: not-allowed; }
   font-size: 16px;
   padding: 6px 10px;
   line-height: 1;
+}
+
+/* SUBTABS */
+.subtabs-bar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+}
+.subtab-btn {
+  background: #fff;
+  color: var(--text);
+  border: 1px solid var(--border);
+  padding: 7px 14px;
+  font-size: 12.5px;
+}
+.subtab-btn.active {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+.badge-inline {
+  background: #dc2626;
+  color: #fff;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  margin-left: 4px;
 }
 
 /* NOTIFICAÇÕES CENTRALIZADAS */
@@ -342,6 +429,7 @@ button:disabled { opacity: 0.6; cursor: not-allowed; }
 .form-stack { display: flex; flex-direction: column; gap: 12px; }
 .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.row-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 label { font-size: 12px; font-weight: 600; color: #334155; }
 .req-star { color: #b91c1c; font-weight: 700; }
 input, select, textarea {
@@ -361,6 +449,229 @@ textarea { resize: vertical; }
   outline: none;
 }
 hr.sep { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
+
+/* RODÍZIO DE MINISTROS & VOTAÇÃO */
+.next-minister-banner {
+  border-left: 4px solid var(--gold);
+  background: linear-gradient(90deg, #fffbeb 0%, #ffffff 100%);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.voting-box {
+  border-color: #1d4ed8 !important;
+  background: #eff6ff !important;
+}
+.vote-summary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+}
+.vote-pill {
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* FÓRUM & PUBLICAÇÕES */
+.forum-post-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.forum-post-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.forum-author-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+.forum-author-btn:hover { text-decoration: underline; }
+.forum-post-body {
+  white-space: pre-wrap;
+  font-size: 13.5px;
+  line-height: 1.55;
+  margin: 0;
+}
+.forum-post-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  border-top: 1px solid #f1f5f9;
+  padding-top: 8px;
+}
+.forum-replies {
+  border-left: 2px solid var(--border);
+  padding-left: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.forum-reply-item {
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+}
+
+/* CHAT PRIVADO (DESKTOP + MOBILE) */
+.chat-layout {
+  display: grid;
+  grid-template-columns: 300px 1fr;
+  gap: 14px;
+  min-height: 520px;
+}
+.chat-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+.chat-sidebar-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chat-conv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  max-height: 440px;
+}
+.chat-conv-item {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: #f8fafc;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.chat-conv-item.active {
+  background: #eff6ff;
+  border-color: var(--accent);
+}
+.chat-main {
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  min-height: 520px;
+}
+.chat-empty-state {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  text-align: center;
+  font-size: 13.5px;
+}
+.chat-active-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.chat-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.chat-back-btn { display: none; }
+.chat-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 390px;
+}
+.chat-msg {
+  max-width: 80%;
+  border-radius: 10px;
+  padding: 8px 11px;
+  font-size: 13px;
+  background: #f1f5f9;
+  align-self: flex-start;
+  border: 1px solid var(--border);
+}
+.chat-msg.mine {
+  background: #dbeafe;
+  border-color: #93c5fd;
+  align-self: flex-end;
+}
+.chat-msg-meta {
+  font-size: 10.5px;
+  color: var(--muted);
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.chat-msg-img {
+  max-width: 240px;
+  max-height: 220px;
+  border-radius: 6px;
+  display: block;
+  margin-top: 6px;
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+.chat-composer {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.chat-composer input[type="text"] { flex: 1; }
+
+/* PERFIL DO USUÁRIO & MÚSICA */
+.profile-meta-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 10px 0;
+  font-size: 13px;
+}
+.music-embed-wrap {
+  margin-top: 12px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: #0f172a;
+}
+.music-embed-wrap iframe {
+  width: 100%;
+  display: block;
+  border: none;
+}
 
 /* SEÇÃO DE CONCLUSÃO / SENTENÇA */
 .conclusion-box {
@@ -827,7 +1138,13 @@ hr.sep { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
 
 /* RESPONSIVIDADE */
 @media (max-width: 1080px) { .doc-workspace { grid-template-columns: 1fr; } }
-@media (max-width: 900px) { .admin-grid { grid-template-columns: 1fr; } }
+@media (max-width: 900px) {
+  .admin-grid, .row-3 { grid-template-columns: 1fr; }
+  .chat-layout { grid-template-columns: 1fr; }
+  .chat-layout.in-chat .chat-sidebar { display: none; }
+  .chat-layout:not(.in-chat) .chat-main { display: none; }
+  .chat-back-btn { display: inline-flex; }
+}
 
 @media (max-width: 680px) {
   .topbar { padding: max(10px, env(safe-area-inset-top)) 12px 8px; gap: 8px; }
@@ -836,7 +1153,7 @@ hr.sep { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
   .user-badge { max-width: 155px; font-size: 11px; }
   .preview-trigger { display: none !important; }
   .container { margin: 14px auto; padding: 0 12px max(40px, env(safe-area-inset-bottom)); }
-  .cards-grid, .row-2, .checkbox-grid { grid-template-columns: 1fr; }
+  .cards-grid, .row-2, .checkbox-grid, .profile-meta-grid { grid-template-columns: 1fr; }
   .filters-bar select { width: 100%; }
   .panel-header .actions-row { width: 100%; }
   .panel-header .actions-row button { flex: 1 1 calc(50% - 4px); }
@@ -847,6 +1164,7 @@ hr.sep { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
   .file-actions { width: 100%; justify-content: flex-end; }
   .lightbox-img { max-width: calc(100% - 76px); }
   .lightbox-nav { width: 32px; height: 42px; font-size: 20px; }
+  .chat-msg { max-width: 92%; }
 }
 
 @media (max-width: 420px) {
@@ -861,6 +1179,7 @@ hr.sep { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
   .a4-paper { transform: none !important; box-shadow: none; border: none; width: 100%; }
   .paper-body, .doc-para { text-align: justify !important; text-align-last: left !important; }
 }
+
 /* ============================================================================
    RELÓGIO DE BRASÍLIA, LOGO/BRASÃO, DESIGN DO SITE E MATRÍCULA AUTOMÁTICA
    ============================================================================ */
