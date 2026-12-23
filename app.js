@@ -250,6 +250,7 @@ function setupAdaptiveNav() {
 function evaluateAdaptiveNav() {
   const nav = document.getElementById('mainNav');
   if (!nav) return;
+  if (document.body.classList.contains('side-nav-open')) return;
 
   // Em celulares ou telas estreitas, ativa navegação lateral automaticamente
   if (window.innerWidth <= 820) {
