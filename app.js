@@ -242,6 +242,7 @@ function applyRoleVisibility() {
 // NAVEGAÇÃO ADAPTATIVA (HORIZONTAL -> LATERAL QUANDO FALTA ESPAÇO)
 // ============================================================================
 let navResizeTimer = null;
+
 function setupAdaptiveNav() {
   evaluateAdaptiveNav();
   window.addEventListener('resize', () => {
@@ -277,21 +278,6 @@ function evaluateAdaptiveNav() {
   requestAnimationFrame(() => {
     if (wrapper) wrapper.style.transition = '';
   });
-}
-  // Mede o espaço horizontal real necessário pelas abas visíveis
-  const wasSide = document.body.classList.contains('side-nav-mode');
-  if (wasSide) document.body.classList.remove('side-nav-mode', 'side-nav-open');
-
-  const visibleButtons = Array.from(nav.querySelectorAll('.tab-btn:not(.hidden)'));
-  const totalWidth = visibleButtons.reduce((sum, btn) => sum + btn.offsetWidth + 8, 0);
-  const availWidth = nav.clientWidth || (window.innerWidth - 40);
-
-  if (totalWidth > availWidth + 4) {
-    document.body.classList.add('side-nav-mode');
-  } else {
-    document.body.classList.remove('side-nav-mode', 'side-nav-open');
-    document.getElementById('navBackdrop')?.classList.add('hidden');
-  }
 }
 
 function toggleSideNav() {
