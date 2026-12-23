@@ -7,6 +7,7 @@ const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 const ALL_ROLES = [
   { id: 'admin', label: 'Dona / Admin Suprema' },
+  { id: 'ministro', label: 'Ministro - Juiz Relator (STF)' },
   { id: 'pgr', label: 'PGR' },
   { id: 'pge', label: 'PGE' },
   { id: 'corregedoria', label: 'Corregedoria' },
@@ -21,10 +22,18 @@ const ALL_ROLES = [
 const MP_ROLES = ['admin', 'pgr', 'pge', 'corregedoria'];
 
 const CATEGORY_LABELS = {
+  stf: 'STF — Despachos e Decisões Ministeriais',
   denuncia_fl: 'Denúncia Criminal (Modelo FL / PDF)',
   pgr: 'PGR (MPU / STF)',
   pge: 'PGE (Estado)',
   corregedoria: 'Corregedoria'
+};
+
+const VOTE_LABELS = {
+  acompanha_relator: 'Acompanha o Relator',
+  parcialmente_procedente: 'Parcialmente Procedente',
+  divergente_absolvicao: 'Divergente — Absolvição',
+  divergente_pena_maior: 'Divergente — Pena Maior'
 };
 
 let currentUser = null;
@@ -37,12 +46,32 @@ let allAuditLogs = [];
 let activeCaseId = null;
 let activeCaseData = null;
 let activeCaseDocs = [];
+let activeCaseVotes = [];
 let libraryDocs = [];      // todos os documentos vinculados visíveis ao usuário
 let editingDoc = null;     // { type: 'saved'|'draft', id, doc? } — documento em edição no gerador
 let viewerDocRef = null;   // documento aberto no visualizador
 let activeCaseAttachments = [];
 let activeImageItems = [];
 let activeLightboxIndex = 0;
+
+// Estado dos novos módulos (STF, Rodízio, Votação, Fórum, Seguidores, Chat)
+let rotationMinisters = [];
+let rotationHistory = [];
+let votingSettings = { min_quorum: 3, majority_type: 'simples', tie_breaker: 'relator' };
+let ministerDiscussions = [];
+let activeDiscussionId = null;
+let pendingMdImageFile = null;
+
+let forumPosts = [];
+let forumLikes = [];
+let forumReplies = [];
+let userFollows = [];
+
+let privateConversations = [];
+let privateMembers = [];
+let activeConversationId = null;
+let activeConversationMessages = [];
+let pendingChatImageFile = null;
 
 // Fila acumulativa e ilimitada de anexos da Nova Investigação
 let pendingCaseFiles = [];
@@ -53,6 +82,7 @@ let detailUploadPercent = 0;
 
 let previewWidth = 390;
 let previewHeight = 844;
+let realtimeChannel = null;
 
 // ============================================================================
 // UTILITÁRIOS
@@ -75,7 +105,11 @@ function statusSlug(status) {
 }
 
 function roleLabel(roleId) {
-  return ALL_ROLES.find(r => r.id === roleId)?.label || roleId.toUpperCase();
+  return ALL_ROLES.find(r => r.id === roleId)?.label || String(roleId || '').toUpperCase();
+}
+
+function getProfile(id) {
+  return allProfiles.find(p => p.id === id) || null;
 }
 
 function getProfileName(id) {
@@ -85,6 +119,12 @@ function getProfileName(id) {
 function hasRole(...roles) {
   if (!currentProfile || !Array.isArray(currentProfile.roles)) return false;
   return roles.some(r => currentProfile.roles.includes(r));
+}
+
+// Advogado / Defensoria sem nenhum outro cargo: acesso somente leitura aos autos, sempre.
+function isViewOnlyDefense() {
+  return hasRole('advogado', 'defensoria')
+    && !hasRole('admin', ...MP_ROLES, 'promotor', 'ministro', 'fbi_cid', 'fbi_hrt', 'fbi_med');
 }
 
 function isImageAttachment(fileName, fileType = '') {
@@ -110,8 +150,6 @@ function isPdfTemplate(tpl) {
   return Boolean(tpl && (tpl.slug === 'apresentacao_denuncia' || tpl.category === 'denuncia_fl'));
 }
 
-// Renderiza todo o corpo de texto dos documentos em blocos <p> justificados
-// (com última linha alinhada à esquerda e cabeçalhos de seção preservados à esquerda).
 function formatJustifiedBodyHtml(rawText, pdfMode = false) {
   const lines = String(rawText ?? '').replace(/\r\n/g, '\n').split('\n');
   return lines.map(line => {
@@ -165,6 +203,7 @@ function validateConclusionFields(reqEl, rapEl, rulEl) {
 
 function syncBodyScrollLock() {
   const anyOpen =
+    document.body.classList.contains('side-nav-open') ||
     !document.getElementById('notifOverlay').classList.contains('hidden') ||
     !document.getElementById('mobilePreviewOverlay').classList.contains('hidden') ||
     Array.from(document.querySelectorAll('.modal')).some(m => !m.classList.contains('hidden'));
@@ -181,14 +220,69 @@ function applyRoleVisibility() {
   document.querySelectorAll('.auth-only').forEach(el => el.classList.remove('hidden'));
   document.querySelectorAll('.mp-only').forEach(el => el.classList.toggle('hidden', !hasRole(...MP_ROLES)));
   document.querySelectorAll('.admin-only').forEach(el => el.classList.toggle('hidden', !hasRole('admin')));
+  document.querySelectorAll('.minister-only').forEach(el => el.classList.toggle('hidden', !hasRole('ministro', 'admin')));
+
   document.getElementById('btnNewCase').classList.toggle(
     'hidden',
     !hasRole(...MP_ROLES, 'fbi_cid', 'fbi_hrt', 'fbi_med')
   );
   document.getElementById('navDocs').classList.toggle(
     'hidden',
-    !hasRole(...MP_ROLES, 'promotor')
+    !hasRole(...MP_ROLES, 'promotor', 'ministro')
   );
+
+  requestAnimationFrame(evaluateAdaptiveNav);
+}
+
+// ============================================================================
+// NAVEGAÇÃO ADAPTATIVA (HORIZONTAL -> LATERAL QUANDO FALTA ESPAÇO)
+// ============================================================================
+function setupAdaptiveNav() {
+  evaluateAdaptiveNav();
+  window.addEventListener('resize', evaluateAdaptiveNav);
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(() => evaluateAdaptiveNav());
+    const topbar = document.getElementById('topbar');
+    if (topbar) ro.observe(topbar);
+  }
+}
+
+function evaluateAdaptiveNav() {
+  const nav = document.getElementById('mainNav');
+  if (!nav) return;
+
+  // Em celulares ou telas estreitas, ativa navegação lateral automaticamente
+  if (window.innerWidth <= 820) {
+    document.body.classList.add('side-nav-mode');
+    return;
+  }
+
+  // Mede o espaço horizontal real necessário pelas abas visíveis
+  const wasSide = document.body.classList.contains('side-nav-mode');
+  if (wasSide) document.body.classList.remove('side-nav-mode', 'side-nav-open');
+
+  const visibleButtons = Array.from(nav.querySelectorAll('.tab-btn:not(.hidden)'));
+  const totalWidth = visibleButtons.reduce((sum, btn) => sum + btn.offsetWidth + 8, 0);
+  const availWidth = nav.clientWidth || (window.innerWidth - 40);
+
+  if (totalWidth > availWidth + 4) {
+    document.body.classList.add('side-nav-mode');
+  } else {
+    document.body.classList.remove('side-nav-mode', 'side-nav-open');
+    document.getElementById('navBackdrop')?.classList.add('hidden');
+  }
+}
+
+function toggleSideNav() {
+  const open = document.body.classList.toggle('side-nav-open');
+  document.getElementById('navBackdrop')?.classList.toggle('hidden', !open);
+  syncBodyScrollLock();
+}
+
+function closeSideNav() {
+  document.body.classList.remove('side-nav-open');
+  document.getElementById('navBackdrop')?.classList.add('hidden');
+  syncBodyScrollLock();
 }
 
 // ============================================================================
@@ -205,6 +299,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   startBrasiliaClock();
   setupWhitelistBadgeAuto();
   setupTabs();
+  setupAdaptiveNav();
   setupNewCaseDropzone();
   updatePaperScales();
   window.addEventListener('resize', () => {
@@ -243,9 +338,13 @@ function handleKeyShortcuts(e) {
   }
 
   if (e.key !== 'Escape') return;
+  if (document.body.classList.contains('side-nav-open')) return closeSideNav();
   if (!document.getElementById('notifOverlay').classList.contains('hidden')) return closeNotifModal();
   if (!document.getElementById('mobilePreviewOverlay').classList.contains('hidden')) return closeMobilePreview();
-  for (const id of ['docViewModal', 'sentenceModal', 'editCaseModal', 'caseDetailModal', 'newCaseModal', 'authModal']) {
+  for (const id of [
+    'messageAuditModal', 'userProfileModal', 'ministerDiscussionModal', 'ministerModal',
+    'docViewModal', 'sentenceModal', 'editCaseModal', 'caseDetailModal', 'newCaseModal', 'authModal'
+  ]) {
     const el = document.getElementById(id);
     if (el && !el.classList.contains('hidden')) return closeModal(id);
   }
@@ -281,10 +380,22 @@ async function onUserLoggedIn(user) {
     else if (hasRole('fbi_cid') && !hasRole(...MP_ROLES)) divSelect.value = 'CID';
   }
 
-  const tasks = [loadProfiles(), loadCases(), loadTemplates(), loadNotifications(), loadDocLibrary()];
+  const tasks = [
+    loadProfiles(),
+    loadCases(),
+    loadTemplates(),
+    loadNotifications(),
+    loadDocLibrary(),
+    loadRotationPanel(),
+    loadForumAll(),
+    loadPrivateConversations()
+  ];
+  if (hasRole('ministro', 'admin')) tasks.push(loadMinistersArea());
   if (hasRole(...MP_ROLES)) tasks.push(loadAuditLogs());
   if (hasRole('admin')) tasks.push(loadAdminPanel());
   await Promise.all(tasks);
+  loadMyProfileForm();
+  evaluateAdaptiveNav();
 }
 
 function onUserLoggedOut() {
@@ -294,15 +405,18 @@ function onUserLoggedOut() {
   activeCaseId = null;
   activeCaseData = null;
   activeCaseAttachments = [];
+  activeConversationId = null;
   libraryDocs = [];
   setDocEditing(null);
   allAuditLogs = [];
   document.getElementById('btnOpenAuth').classList.remove('hidden');
   document.getElementById('btnLogout').classList.add('hidden');
   document.getElementById('userBadge').classList.add('hidden');
-  document.querySelectorAll('.auth-only, .mp-only, .admin-only').forEach(el => el.classList.add('hidden'));
+  document.querySelectorAll('.auth-only, .mp-only, .admin-only, .minister-only').forEach(el => el.classList.add('hidden'));
   closeNotifModal();
+  closeSideNav();
   switchTab('public');
+  evaluateAdaptiveNav();
 }
 
 async function handleLogin(e) {
@@ -346,13 +460,20 @@ async function logout() {
 }
 
 // ============================================================================
-// REALTIME (ATUALIZAÇÃO INSTANTÂNEA)
+// REALTIME (ATUALIZAÇÃO INSTANTÂNEA COM RECONEXÃO AUTOMÁTICA)
 // ============================================================================
 function setupRealtime() {
-  sb.channel('rpg-realtime')
+  if (realtimeChannel) {
+    try { sb.removeChannel(realtimeChannel); } catch (_) { /* ignore */ }
+  }
+
+  realtimeChannel = sb.channel('rpg-realtime')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'cases' }, () => {
       loadPublicCases();
-      if (currentUser) loadCases();
+      if (currentUser) {
+        loadCases();
+        if (hasRole('ministro', 'admin')) loadMinistersArea();
+      }
       if (activeCaseId && !document.getElementById('caseDetailModal').classList.contains('hidden')) {
         openCaseDetail(activeCaseId, true);
       }
@@ -379,6 +500,55 @@ function setupRealtime() {
         openCaseDetail(activeCaseId, true);
       }
     })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'ministers_rotation' }, () => {
+      if (currentUser) loadRotationPanel();
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'rapporteur_distributions' }, () => {
+      if (currentUser) loadRotationPanel();
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'case_votes' }, () => {
+      if (currentUser && hasRole('ministro', 'admin')) loadMinistersArea();
+      if (activeCaseId && !document.getElementById('caseDetailModal').classList.contains('hidden')) {
+        openCaseDetail(activeCaseId, true);
+      }
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'voting_settings' }, () => {
+      if (currentUser) loadRotationPanel();
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'minister_discussions' }, () => {
+      if (currentUser && hasRole('ministro', 'admin')) loadMinisterDiscussions();
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'minister_discussion_messages' }, () => {
+      if (activeDiscussionId && !document.getElementById('ministerDiscussionModal').classList.contains('hidden')) {
+        loadMinisterDiscussionMessages(activeDiscussionId);
+      }
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'forum_posts' }, () => {
+      if (currentUser) loadForumPosts();
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'forum_likes' }, () => {
+      if (currentUser) loadForumPosts();
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'forum_replies' }, () => {
+      if (currentUser) loadForumPosts();
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'user_follows' }, () => {
+      if (currentUser) loadFollows();
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'private_conversations' }, () => {
+      if (currentUser) loadPrivateConversations();
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'private_conversation_members' }, () => {
+      if (currentUser) loadPrivateConversations();
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'private_messages' }, payload => {
+      if (!currentUser) return;
+      if (activeConversationId && payload.new?.conversation_id === activeConversationId) {
+        loadConversationMessages(activeConversationId);
+      } else {
+        loadPrivateConversations();
+      }
+    })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications' }, () => {
       if (currentUser) loadNotifications();
     })
@@ -391,13 +561,16 @@ function setupRealtime() {
       if (payload.new && payload.new.id === currentUser.id) {
         currentProfile = payload.new;
         applyRoleVisibility();
+        loadMyProfileForm();
         loadCases();
         loadTemplates();
+        if (hasRole('ministro', 'admin')) loadMinistersArea();
         if (hasRole(...MP_ROLES)) loadAuditLogs();
         if (hasRole('admin')) loadAdminPanel();
       } else if (hasRole('admin')) {
         loadAdminPanel();
       }
+      renderPeopleDirectory();
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'site_settings' }, () => {
       loadSiteSettings();
@@ -405,7 +578,11 @@ function setupRealtime() {
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'audit_logs' }, () => {
       if (currentUser && hasRole(...MP_ROLES)) loadAuditLogs();
     })
-    .subscribe();
+    .subscribe(status => {
+      if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        setTimeout(() => setupRealtime(), 4000);
+      }
+    });
 }
 
 // ============================================================================
@@ -622,20 +799,32 @@ function renderPendingCaseFiles() {
 }
 
 // ============================================================================
-// TRANSPARÊNCIA PÚBLICA (SEM LOGIN)
+// TRANSPARÊNCIA PÚBLICA (SEM LOGIN — BUSCA SEGURA APENAS EM CONCLUÍDOS)
 // ============================================================================
 async function loadPublicCases() {
-  const { data } = await sb.from('cases')
+  const q = (document.getElementById('publicSearchCase')?.value || '').trim().toLowerCase();
+  const div = document.getElementById('publicFilterDivision')?.value || '';
+
+  let query = sb.from('cases')
     .select('*')
     .eq('status', 'Concluída')
     .order('concluded_at', { ascending: false });
 
+  if (div) query = query.eq('division', div);
+  const { data } = await query;
+
+  const filtered = (data || []).filter(c => {
+    if (!q) return true;
+    const hay = `${c.case_number} ${c.title} ${c.involved_parties || ''} ${c.defendant_name || ''} ${c.rapporteur_name || ''} ${c.description || ''} ${c.judge_ruling || ''}`.toLowerCase();
+    return hay.includes(q);
+  });
+
   const grid = document.getElementById('publicCasesGrid');
-  if (!data || data.length === 0) {
-    grid.innerHTML = '<p class="muted">Nenhum processo concluído publicado até o momento.</p>';
+  if (filtered.length === 0) {
+    grid.innerHTML = '<p class="muted">Nenhum processo concluído publicado encontrado.</p>';
     return;
   }
-  grid.innerHTML = data.map(c => {
+  grid.innerHTML = filtered.map(c => {
     const req = c.requested_sentence || '';
     const reqSnippet = req ? (req.length > 120 ? `${req.slice(0, 120)}...` : req) : 'Não informada (registro anterior)';
     const ruling = c.judge_ruling || '';
@@ -647,7 +836,7 @@ async function loadPublicCases() {
           <span class="status-badge status-concluida">Concluída</span>
         </div>
         <strong>${esc(c.title)}</strong>
-        <p class="muted">Envolvidos: ${esc(c.involved_parties || 'Não informado')}</p>
+        <p class="muted">Envolvidos: ${esc(c.defendant_name || c.involved_parties || 'Não informado')}</p>
         <p style="font-size:12.5px;margin:2px 0;"><strong>Relator que deferiu:</strong> ${esc(c.rapporteur_name || 'Não informado (registro anterior)')}</p>
         <p style="font-size:12.5px;margin:2px 0;"><strong>Sentença requerida:</strong> ${esc(reqSnippet)}</p>
         <p style="font-size:12.5px;margin:2px 0 6px;"><strong>Pena / Despacho:</strong> ${esc(rulSnippet)}</p>
@@ -658,7 +847,7 @@ async function loadPublicCases() {
 }
 
 async function openPublicSentence(caseId) {
-  const { data: c } = await sb.from('cases').select('*').eq('id', caseId).single();
+  const { data: c } = await sb.from('cases').select('*').eq('id', caseId).eq('status', 'Concluída').single();
   if (!c) return;
   const dateLabel = new Date(c.concluded_at || c.updated_at).toLocaleDateString('pt-BR');
   const paper = document.getElementById('sentencePaper');
@@ -673,7 +862,7 @@ async function openPublicSentence(caseId) {
     <div class="paper-meta">
       <div><strong>PROCESSO:</strong> ${esc(c.case_number)} (${esc(c.division)})</div>
       <div><strong>TÍTULO:</strong> ${esc(c.title)}</div>
-      <div><strong>ENVOLVIDOS:</strong> ${esc(c.involved_parties || 'N/A')}</div>
+      <div><strong>ENVOLVIDOS / DENUNCIADO:</strong> ${esc(c.defendant_name || c.involved_parties || 'N/A')}</div>
       <div><strong>RELATOR QUE DEFERIU:</strong> ${esc(c.rapporteur_name || 'Não informado (registro anterior)')}</div>
       <div><strong>STATUS:</strong> CONCLUÍDO / JULGADO EM ${esc(dateLabel)}</div>
     </div>
@@ -706,11 +895,12 @@ async function openPublicSentence(caseId) {
 }
 
 // ============================================================================
-// INVESTIGAÇÕES & PROCESSOS
+// INVESTIGAÇÕES & PROCESSOS + BUSCA AVANÇADA
 // ============================================================================
 async function loadProfiles() {
   const { data } = await sb.from('profiles').select('*').order('full_name');
   allProfiles = data || [];
+  populateChatInviteSelect();
 }
 
 async function loadCases() {
@@ -726,16 +916,27 @@ async function loadCases() {
 }
 
 function renderCases() {
-  const q = (document.getElementById('searchCase').value || '').toLowerCase();
-  const st = document.getElementById('filterStatus').value;
-  const filtered = allCases.filter(c =>
-    (!st || c.status === st) &&
-    (`${c.case_number} ${c.title} ${c.involved_parties || ''} ${c.rapporteur_name || ''}`.toLowerCase().includes(q))
-  );
+  const q = (document.getElementById('searchCase')?.value || '').trim().toLowerCase();
+  const st = document.getElementById('filterStatus')?.value || '';
+  const div = document.getElementById('filterDivision')?.value || '';
+
+  const filtered = allCases.filter(c => {
+    if (st && c.status !== st) return false;
+    if (div && c.division !== div) return false;
+    if (!q) return true;
+    const prosName = c.prosecutor_id ? getProfileName(c.prosecutor_id) : '';
+    const creatorName = c.created_by ? getProfileName(c.created_by) : '';
+    const hay = [
+      c.case_number, c.title, c.division, c.status, c.involved_parties,
+      c.defendant_name, c.rapporteur_name, c.rapporteur_badge,
+      prosName, creatorName, c.description, c.penalty_request_summary
+    ].filter(Boolean).join(' ').toLowerCase();
+    return hay.includes(q);
+  });
 
   const grid = document.getElementById('casesGrid');
   if (filtered.length === 0) {
-    grid.innerHTML = '<p class="muted">Nenhuma investigação encontrada para o seu perfil.</p>';
+    grid.innerHTML = '<p class="muted">Nenhuma investigação encontrada para o seu perfil e filtros selecionados.</p>';
     return;
   }
   grid.innerHTML = filtered.map(c => `
@@ -746,7 +947,9 @@ function renderCases() {
       </div>
       <strong>${esc(c.title)}</strong>
       <p class="muted">Envolvidos: ${esc(c.involved_parties || 'N/A')}</p>
-      ${c.status === 'Concluída' ? `<p class="muted"><strong>Relator:</strong> ${esc(c.rapporteur_name || 'Não informado')}</p>` : ''}
+      ${c.defendant_name ? `<p class="muted"><strong>Denunciado:</strong> ${esc(c.defendant_name)}</p>` : ''}
+      ${c.rapporteur_name ? `<p class="muted"><strong>Ministro Relator:</strong> ${esc(c.rapporteur_name)} ${c.rapporteur_badge ? `(${esc(c.rapporteur_badge)})` : ''}</p>` : ''}
+      ${c.voting_status === 'aberta' ? '<span class="doc-tag doc-tag-saved">🗳️ Votação Aberta no STF</span>' : ''}
       <div class="actions-row" style="margin-top:auto;">
         <button class="btn-primary" type="button" onclick="openCaseDetail('${esc(c.id)}')">Abrir Autos</button>
         ${canEditCaseData(c) ? `<button class="btn-secondary" type="button" onclick="openEditCase('${esc(c.id)}')">✏️ Editar</button>` : ''}
@@ -839,14 +1042,7 @@ async function uploadAttachment(caseId, file, sortOrder) {
     file_type: file.type || 'application/octet-stream',
     sort_order: sortOrder
   });
-  if (dbErr) {
-    return {
-      ok: false,
-      error: dbErr.message.includes('sort_order')
-        ? 'Execute o SQL atualizado no Supabase para criar a coluna sort_order.'
-        : dbErr.message
-    };
-  }
+  if (dbErr) return { ok: false, error: dbErr.message };
   return { ok: true };
 }
 
@@ -861,14 +1057,16 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
   if (!c) return;
   activeCaseData = c;
 
-  const [{ data: atts }, { data: comments }, { data: defense }, { data: docs }] = await Promise.all([
+  const [{ data: atts }, { data: comments }, { data: defense }, { data: docs }, { data: votes }] = await Promise.all([
     sb.from('case_attachments').select('*').eq('case_id', caseId).order('sort_order', { ascending: true }).order('created_at', { ascending: true }),
     sb.from('case_comments').select('*').eq('case_id', caseId).order('created_at'),
     sb.from('case_defense').select('*').eq('case_id', caseId),
-    sb.from('case_documents').select('*').eq('case_id', caseId).order('created_at', { ascending: false })
+    sb.from('case_documents').select('*').eq('case_id', caseId).order('created_at', { ascending: false }),
+    sb.from('case_votes').select('*').eq('case_id', caseId).order('created_at', { ascending: true })
   ]);
   activeCaseDocs = docs || [];
   activeCaseAttachments = atts || [];
+  activeCaseVotes = votes || [];
 
   const signedMap = {};
   const attPaths = activeCaseAttachments.map(a => a.file_path);
@@ -885,14 +1083,19 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
 
   const isMP = hasRole(...MP_ROLES);
   const isAdmin = hasRole('admin');
-  const isProsecutor = c.prosecutor_id === currentUser.id;
-  const isDefense = hasRole('advogado', 'defensoria') && !isMP && !isProsecutor;
+  const isMinister = hasRole('ministro');
+  const isRapporteur = isMinister && c.rapporteur_user_id === currentUser.id;
+  const isProsecutor = c.prosecutor_id === currentUser.id || hasRole('promotor');
+  const isDefense = hasRole('advogado', 'defensoria') && !isMP && !isProsecutor && !isMinister;
+  const viewOnly = isViewOnlyDefense();
   const canEditCase = canEditCaseData(c);
-  const canReorder = isMP || (c.status !== 'Concluída' && (c.created_by === currentUser.id || isProsecutor));
+  const canReorder = !viewOnly && (isMP || (c.status !== 'Concluída' && (c.created_by === currentUser.id || c.prosecutor_id === currentUser.id)));
   const missingConclusionFields = c.status === 'Concluída' && (!c.requested_sentence?.trim() || !c.rapporteur_name?.trim() || !c.judge_ruling?.trim());
 
   const prosecutors = allProfiles.filter(p => p.roles.includes('promotor'));
   const defenseUsers = allProfiles.filter(p => p.roles.some(r => ['advogado', 'defensoria'].includes(r)));
+  const myVote = activeCaseVotes.find(v => v.minister_user_id === currentUser.id);
+  const tally = computeVoteTally(activeCaseVotes, c.rapporteur_user_id);
 
   document.getElementById('cdTitle').textContent = `${c.case_number} — ${c.title}`;
   document.getElementById('caseDetailBody').innerHTML = `
@@ -900,8 +1103,122 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
       <span class="status-badge status-${statusSlug(c.status)}">${esc(c.status)}</span>
       <span class="muted">Divisão: ${esc(c.division)} | Criado por: ${esc(getProfileName(c.created_by))} | Promotor: ${c.prosecutor_id ? esc(getProfileName(c.prosecutor_id)) : 'Não designado'}</span>
     </div>
+    ${c.rapporteur_name ? `
+      <div class="readonly-note" style="background:#fffbeb;border-color:#fcd34d;color:#92400e;">
+        ⚖️ <strong>Ministro Relator (STF):</strong> ${esc(c.rapporteur_name)} ${c.rapporteur_badge ? `(${esc(c.rapporteur_badge)})` : ''}
+        ${c.initial_dispatch_at ? ` · Despacho inicial em ${esc(new Date(c.initial_dispatch_at).toLocaleString('pt-BR'))}` : ' · Aguardando despacho inicial'}
+      </div>
+    ` : ''}
+    ${viewOnly ? '<div class="readonly-note">🔒 Acesso somente leitura: você pode visualizar os autos, mas não pode editar, anexar ou comentar.</div>' : ''}
     ${canEditCase ? `<div class="actions-row" style="margin-top:10px;"><button class="btn-secondary" type="button" onclick="openEditCase('${esc(c.id)}')">✏️ Editar Dados da Investigação</button></div>` : ''}
     <p style="white-space:pre-wrap;margin:12px 0;font-size:13.5px;text-align:justify;text-align-last:left;">${esc(c.description)}</p>
+
+    ${c.defendant_name || c.penalty_request_summary ? `
+      <div class="detail-section">
+        <strong>Denúncia Formal do Ministério Público</strong>
+        <p style="margin:6px 0 4px;"><strong>Denunciado:</strong> ${esc(c.defendant_name || 'N/A')}</p>
+        <p style="margin:4px 0;"><strong>Resumo do Requerimento de Pena:</strong> ${esc(c.penalty_request_summary || 'N/A')}</p>
+        ${c.indictment_filed_at ? `<span class="muted">Protocolada em ${esc(new Date(c.indictment_filed_at).toLocaleString('pt-BR'))}</span>` : ''}
+      </div>
+    ` : ''}
+
+    ${(isMP || isProsecutor) && c.status !== 'Concluída' ? `
+      <div class="detail-section" style="border-color:#c8a252;background:#fffdf7;">
+        <strong>Apresentação Formal de Denúncia &amp; Distribuição Automática de Ministro Relator</strong>
+        <p class="muted" style="margin-bottom:8px;">
+          ${c.rapporteur_minister_id
+            ? 'Relator já distribuído para este processo. Alterações posteriores na denúncia não geram nova distribuição.'
+            : 'Fluxo obrigatório: vincule o documento formal de denúncia (Gerador de Documentos), informe o denunciado e o resumo do requerimento de pena para acionar o rodízio automático do STF.'}
+        </p>
+        <div class="form-stack">
+          <div class="row-2">
+            <div class="field">
+              <label for="cdDefendantName">Nome do Denunciado <span class="req-star">*</span></label>
+              <input type="text" id="cdDefendantName" value="${esc(c.defendant_name || c.involved_parties || '')}" placeholder="Nome completo da pessoa denunciada" />
+            </div>
+            <div class="field">
+              <label for="cdIndictmentDoc">Documento Formal de Denúncia (salvo nos autos) <span class="req-star">*</span></label>
+              <select id="cdIndictmentDoc">
+                <option value="">-- Selecione o documento de denúncia --</option>
+                ${activeCaseDocs.map(d => `<option value="${esc(d.id)}" ${c.indictment_doc_id === d.id ? 'selected' : ''}>${esc(d.doc_title)}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="cdPenaltySummary">Resumo do Requerimento de Pena (Pretensão Punitiva) <span class="req-star">*</span></label>
+            <textarea id="cdPenaltySummary" rows="2" placeholder="Descreva a pena requerida ao juízo...">${esc(c.penalty_request_summary || '')}</textarea>
+          </div>
+          <div class="actions-row">
+            <button class="btn-secondary btn-sm" type="button" onclick="openGeneratorForCase('${esc(c.id)}', 'apresentacao_denuncia')">📄 Redigir Denúncia no Gerador</button>
+            <button class="btn-primary btn-sm" type="button" onclick="submitFormalIndictment('${esc(c.id)}')">
+              ${c.rapporteur_minister_id ? 'Atualizar Dados da Denúncia' : 'Protocolar Denúncia e Distribuir Ministro Relator'}
+            </button>
+          </div>
+        </div>
+      </div>
+    ` : ''}
+
+    ${(isMinister || isAdmin) && c.rapporteur_minister_id ? `
+      <div class="detail-section voting-box">
+        <strong>Atuação Ministerial &amp; Votação do STF</strong>
+        <div class="actions-row" style="margin-top:8px;">
+          ${(isRapporteur || isAdmin) ? `
+            <button class="btn-primary btn-sm" type="button" onclick="openGeneratorForCase('${esc(c.id)}', 'stf_despacho_inicial')">📄 Elaborar Despacho Inicial</button>
+            <button class="btn-secondary btn-sm" type="button" onclick="openGeneratorForCase('${esc(c.id)}', 'stf_pena_deferida')">⚖️ Registrar Pena Deferida</button>
+          ` : ''}
+          ${(isRapporteur || isAdmin) && c.initial_dispatch_at && c.voting_status === 'nao_iniciada' && c.status !== 'Concluída' ? `
+            <button class="btn-primary btn-sm" type="button" onclick="openCaseVoting('${esc(c.id)}')">🗳️ Abrir Votação da Pena</button>
+          ` : ''}
+          ${(isRapporteur || isAdmin) && c.voting_status === 'aberta' ? `
+            <button class="btn-danger btn-sm" type="button" onclick="closeCaseVoting('${esc(c.id)}')">Encerrar Votação e Consolidar Resultado</button>
+          ` : ''}
+        </div>
+
+        <div class="vote-summary-bar">
+          <span class="vote-pill">Status: ${esc(c.voting_status.replace('_', ' ').toUpperCase())}</span>
+          <span class="vote-pill">Votos: ${activeCaseVotes.length} / Quórum: ${votingSettings.min_quorum}</span>
+          ${c.voting_result ? `<span class="vote-pill" style="border-color:#166534;color:#166534;">Resultado: ${esc(c.voting_result)}</span>` : ''}
+        </div>
+
+        ${activeCaseVotes.length > 0 ? `
+          <div class="mini-list" style="margin-bottom:10px;">
+            ${activeCaseVotes.map(v => `
+              <div class="mini-item">
+                <div>
+                  <strong>${esc(getProfileName(v.minister_user_id))}</strong> — ${esc(VOTE_LABELS[v.vote_choice] || v.vote_choice)}
+                  ${v.vote_notes ? `<div class="muted">${esc(v.vote_notes)}</div>` : ''}
+                </div>
+                <span class="muted">${esc(new Date(v.created_at).toLocaleString('pt-BR'))}</span>
+              </div>
+            `).join('')}
+          </div>
+          <div class="muted" style="font-size:12px;">Prévia da apuração: ${esc(tally.summary)}</div>
+        ` : '<p class="muted">Nenhum voto registrado ainda.</p>'}
+
+        ${isMinister && c.voting_status === 'aberta' && !myVote ? `
+          <div class="form-stack" style="margin-top:10px;border-top:1px solid #bfdbfe;padding-top:10px;">
+            <div class="row-2">
+              <div class="field">
+                <label for="cdVoteChoice">Registrar Meu Voto (Ministro)</label>
+                <select id="cdVoteChoice">
+                  <option value="acompanha_relator">Acompanha o Relator</option>
+                  <option value="parcialmente_procedente">Parcialmente Procedente</option>
+                  <option value="divergente_absolvicao">Divergente — Absolvição</option>
+                  <option value="divergente_pena_maior">Divergente — Pena Maior</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="cdVoteNotes">Fundamentação Resumida (opcional)</label>
+                <input type="text" id="cdVoteNotes" placeholder="Observações do voto..." />
+              </div>
+            </div>
+            <div>
+              <button class="btn-primary btn-sm" type="button" onclick="castMinisterVote('${esc(c.id)}')">Confirmar Voto</button>
+            </div>
+          </div>
+        ` : (isMinister && c.voting_status === 'nao_iniciada' && !isRapporteur ? '<p class="muted" style="margin-top:6px;">A atuação dos demais ministros será liberada após o relator registrar o despacho inicial e abrir a votação.</p>' : '')}
+      </div>
+    ` : ''}
 
     ${c.status === 'Concluída' ? `
       <div class="detail-section conclusion-summary">
@@ -986,7 +1303,7 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
           `;
         }).join('') || '<p class="muted">Sem anexos.</p>'}
       </div>
-      ${c.status !== 'Concluída' || isMP ? `
+      ${!viewOnly && (c.status !== 'Concluída' || isMP) ? `
         <div style="margin-top:10px;">
           <label class="file-dropzone file-dropzone-compact" for="cdNewFile">
             <span class="dropzone-title">+ Adicionar mais arquivos / imagens (PNG, JPG, PDF — sem limite)</span>
@@ -1007,7 +1324,7 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
       <div class="mini-list">
         ${activeCaseDocs.map(d => `
           <div class="mini-item">
-            <span>📄 ${esc(d.doc_title)}</span>
+            <span>📄 ${esc(d.doc_title)} ${d.version > 1 ? `<span class="badge-code">v${d.version}</span>` : ''}</span>
             <div class="actions-row">
               <span class="muted">${esc(getProfileName(d.author_id))}</span>
               <button class="btn-secondary btn-sm" type="button" onclick="openSavedDoc('${esc(d.id)}')">Visualizar / PDF</button>
@@ -1031,7 +1348,7 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
           </div>
         `).join('') || '<p class="muted">Nenhuma movimentação registrada.</p>'}
       </div>
-      ${c.status !== 'Concluída' || isMP ? `
+      ${!viewOnly && (c.status !== 'Concluída' || isMP) ? `
         <div class="form-stack" style="margin-top:10px;">
           <textarea id="cdCommentText" rows="2" placeholder="${isDefense ? 'Registrar manifestação / petição de defesa (Leis da Flórida)...' : 'Escrever comentário ou solicitação de diligência ao FBI...'}"></textarea>
           <div class="actions-row">
@@ -1045,22 +1362,22 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
       ` : ''}
     </div>
 
-    ${(isMP || isProsecutor) && c.status !== 'Concluída' ? `
+    ${(isMP || isProsecutor || isRapporteur) && c.status !== 'Concluída' ? `
       <div class="detail-section conclusion-box" id="conclusionSection">
         <strong>Concluir / Julgar Processo (Publicação Automática na Aba Pública)</strong>
-        <p class="muted" style="margin-bottom:10px;">Os três campos abaixo são obrigatórios para marcar o processo como Concluída.</p>
+        <p class="muted" style="margin-bottom:10px;">Os campos abaixo são preenchidos automaticamente a partir da denúncia e do despacho do Ministro Relator.</p>
         <div class="form-stack">
           <div class="field">
             <label for="cdRequestedSentence">Descrição da Sentença Requerida <span class="req-star">*</span></label>
-            <textarea id="cdRequestedSentence" rows="3" required placeholder="Descreva a sentença / pena requerida pela acusação ou promotoria..."></textarea>
+            <textarea id="cdRequestedSentence" rows="3" required placeholder="Descreva a sentença / pena requerida pela acusação ou promotoria...">${esc(c.requested_sentence || c.penalty_request_summary || '')}</textarea>
           </div>
           <div class="field">
             <label for="cdRapporteurName">Relator que deferiu <span class="req-star">*</span></label>
-            <input type="text" id="cdRapporteurName" required placeholder="Nome completo do relator/juiz que deferiu a sentença" />
+            <input type="text" id="cdRapporteurName" required value="${esc(c.rapporteur_name || '')}" placeholder="Nome completo do relator/juiz que deferiu a sentença" />
           </div>
           <div class="field">
             <label for="cdJudgeRuling">Despacho do Juiz / Pena Deferida <span class="req-star">*</span></label>
-            <textarea id="cdJudgeRuling" rows="3" required placeholder="Insira o Despacho do Juiz e a Pena Deferida..."></textarea>
+            <textarea id="cdJudgeRuling" rows="3" required placeholder="Preenchido automaticamente pelo Gerador de Documentos do Ministro Relator...">${esc(c.judge_ruling || '')}</textarea>
           </div>
           <div>
             <button class="btn-primary" type="button" onclick="concludeCase('${esc(c.id)}')">Finalizar Processo e Gerar Sentença Pública</button>
@@ -1107,6 +1424,999 @@ async function openCaseDetail(caseId, preserveDrafts = false) {
   openModal('caseDetailModal');
 }
 
+// ============================================================================
+// GATILHO DE DENÚNCIA FORMAL E DISTRIBUIÇÃO AUTOMÁTICA DE RELATOR
+// ============================================================================
+async function submitFormalIndictment(caseId) {
+  const defendant = (document.getElementById('cdDefendantName')?.value || '').trim();
+  const docId = document.getElementById('cdIndictmentDoc')?.value || '';
+  const summary = (document.getElementById('cdPenaltySummary')?.value || '').trim();
+
+  if (!defendant || !docId || !summary) {
+    return alert('Preencha o Nome do Denunciado, selecione o Documento Formal de Denúncia salvo nos autos e informe o Resumo do Requerimento de Pena.');
+  }
+
+  const { data, error } = await sb.rpc('distribute_rapporteur_for_case', {
+    p_case_id: caseId,
+    p_indictment_doc_id: docId,
+    p_defendant_name: defendant,
+    p_penalty_summary: summary
+  });
+
+  if (error) return alert('Erro ao protocolar denúncia / distribuir relator: ' + error.message);
+
+  if (data?.already_distributed) {
+    alert(`Denúncia atualizada! O relator permanece: ${data.minister_name} (${data.minister_badge}).`);
+  } else {
+    alert(`Denúncia formal protocolada! Ministro Relator sorteado automaticamente pelo rodízio: ${data.minister_name} (${data.minister_badge}).`);
+  }
+
+  await Promise.all([loadCases(), loadRotationPanel(), openCaseDetail(caseId, false)]);
+}
+
+function openGeneratorForCase(caseId, preferredSlug) {
+  closeModal('caseDetailModal');
+  switchTab('docs');
+  const tplSel = document.getElementById('docTemplateSelect');
+  if (preferredSlug && Array.from(tplSel.options).some(o => o.value === preferredSlug)) {
+    tplSel.value = preferredSlug;
+    loadSelectedTemplate();
+  }
+  const caseSel = document.getElementById('docCaseSelect');
+  if (caseId && Array.from(caseSel.options).some(o => o.value === caseId)) {
+    caseSel.value = caseId;
+    onSelectDocCase();
+  }
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+// ============================================================================
+// SISTEMA DE VOTAÇÃO DOS MINISTROS
+// ============================================================================
+function computeVoteTally(votes, rapporteurUserId) {
+  const counts = {};
+  (votes || []).forEach(v => {
+    counts[v.vote_choice] = (counts[v.vote_choice] || 0) + 1;
+  });
+  const total = (votes || []).length;
+  const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  if (total === 0) return { reachedQuorum: false, winner: null, summary: 'Sem votos.' };
+
+  const reachedQuorum = total >= Number(votingSettings.min_quorum || 1);
+  let winner = entries[0][0];
+  if (entries.length > 1 && entries[0][1] === entries[1][1]) {
+    if (votingSettings.tie_breaker === 'in_dubio_pro_reo') {
+      winner = 'divergente_absolvicao';
+    } else {
+      const rapVote = votes.find(v => v.minister_user_id === rapporteurUserId);
+      winner = rapVote ? rapVote.vote_choice : entries[0][0];
+    }
+  }
+  const summary = `${VOTE_LABELS[winner] || winner} (${entries[0][1]}/${total} votos${reachedQuorum ? ' · Quórum atingido' : ' · Abaixo do quórum'})`;
+  return { reachedQuorum, winner, summary };
+}
+
+async function openCaseVoting(caseId) {
+  const c = allCases.find(x => x.id === caseId) || activeCaseData;
+  if (!c?.initial_dispatch_at) {
+    return alert('Registre primeiro o Despacho Inicial do Relator pelo Gerador de Documentos antes de abrir a votação.');
+  }
+  const { error } = await sb.from('cases').update({
+    voting_status: 'aberta',
+    voting_opened_at: new Date().toISOString(),
+    updated_at: new Date().toISOString()
+  }).eq('id', caseId);
+  if (error) return alert('Erro ao abrir votação: ' + error.message);
+
+  const ministers = allProfiles.filter(p => p.roles.includes('ministro'));
+  for (const m of ministers) {
+    await sendNotification(m.id, caseId, 'Votação Aberta no STF', `A votação da pena foi aberta para o processo ${c.case_number}.`);
+  }
+  await Promise.all([loadCases(), openCaseDetail(caseId, true)]);
+}
+
+async function castMinisterVote(caseId) {
+  const choice = document.getElementById('cdVoteChoice')?.value;
+  const notes = (document.getElementById('cdVoteNotes')?.value || '').trim();
+  const { error } = await sb.from('case_votes').insert({
+    case_id: caseId,
+    minister_user_id: currentUser.id,
+    vote_choice: choice,
+    vote_notes: notes || null
+  });
+  if (error) {
+    return alert(error.message.includes('duplicate') ? 'Você já registrou seu voto nesta votação.' : 'Erro ao votar: ' + error.message);
+  }
+  alert('Voto registrado com sucesso!');
+  await openCaseDetail(caseId, true);
+}
+
+async function closeCaseVoting(caseId) {
+  const c = allCases.find(x => x.id === caseId) || activeCaseData;
+  const tally = computeVoteTally(activeCaseVotes, c?.rapporteur_user_id);
+  if (!tally.reachedQuorum && !confirm(`O quórum mínimo (${votingSettings.min_quorum}) ainda não foi atingido. Deseja encerrar mesmo assim?`)) {
+    return;
+  }
+  const { error } = await sb.from('cases').update({
+    voting_status: 'encerrada',
+    voting_closed_at: new Date().toISOString(),
+    voting_result: tally.summary,
+    updated_at: new Date().toISOString()
+  }).eq('id', caseId);
+  if (error) return alert('Erro ao encerrar votação: ' + error.message);
+  alert(`Votação encerrada! Resultado consolidado: ${tally.summary}`);
+  await Promise.all([loadCases(), openCaseDetail(caseId, true)]);
+}
+
+// ============================================================================
+// RODÍZIO DE MINISTROS (ABA E PAINEL ADMINISTRATIVO)
+// ============================================================================
+async function loadRotationPanel() {
+  const [{ data: mins }, { data: hist }, { data: vs }] = await Promise.all([
+    sb.from('ministers_rotation').select('*').order('rapporteur_count', { ascending: true }).order('queue_order', { ascending: true }),
+    sb.from('rapporteur_distributions').select('*').order('distributed_at', { ascending: false }).limit(60),
+    sb.from('voting_settings').select('*').eq('id', 1).maybeSingle()
+  ]);
+
+  rotationMinisters = mins || [];
+  rotationHistory = hist || [];
+  if (vs) {
+    votingSettings = vs;
+    const qEl = document.getElementById('vsMinQuorum');
+    const mEl = document.getElementById('vsMajorityType');
+    const tEl = document.getElementById('vsTieBreaker');
+    if (qEl) qEl.value = vs.min_quorum;
+    if (mEl) mEl.value = vs.majority_type;
+    if (tEl) tEl.value = vs.tie_breaker;
+  }
+
+  renderRotationPanel();
+}
+
+function renderRotationPanel() {
+  const activeQueue = rotationMinisters.filter(m => m.is_active);
+  const nextMin = activeQueue[0] || null;
+
+  const banner = document.getElementById('nextMinisterBanner');
+  if (banner) {
+    banner.innerHTML = nextMin
+      ? `<div>
+           <span class="muted" style="text-transform:uppercase;font-size:11px;font-weight:700;">Próximo Ministro na Fila de Distribuição</span>
+           <div style="font-size:17px;font-weight:700;color:var(--accent);margin-top:2px;">⚖️ ${esc(nextMin.full_name)} <code class="badge-code">${esc(nextMin.badge_number)}</code></div>
+         </div>
+         <span class="doc-tag doc-tag-saved">Relatorias anteriores: ${nextMin.rapporteur_count}</span>`
+      : '<span class="muted">Nenhum ministro ativo cadastrado no rodízio. O Admin Supremo pode adicionar ministros acima.</span>';
+  }
+
+  const queueEl = document.getElementById('rotationQueueList');
+  const isAdmin = hasRole('admin');
+  if (queueEl) {
+    queueEl.innerHTML = rotationMinisters.map((m, idx) => `
+      <div class="mini-item">
+        <div>
+          <strong>#${idx + 1} — ${esc(m.full_name)}</strong> <code class="badge-code">${esc(m.badge_number)}</code>
+          ${!m.is_active ? '<span class="doc-tag doc-tag-draft">Inativo</span>' : (nextMin?.id === m.id ? '<span class="doc-tag doc-tag-final">Próximo</span>' : '')}
+          <div class="muted">Relatorias: <strong>${m.rapporteur_count}</strong> · Ordem: ${m.queue_order} ${m.user_id ? `· Vinculado a ${esc(getProfileName(m.user_id))}` : '· Sem usuário cadastrado'}</div>
+        </div>
+        ${isAdmin ? `
+          <div class="actions-row">
+            <button class="btn-secondary btn-sm" type="button" title="Diminuir contagem" onclick="adjustMinisterCount('${esc(m.id)}', -1)">-1</button>
+            <button class="btn-secondary btn-sm" type="button" title="Aumentar contagem" onclick="adjustMinisterCount('${esc(m.id)}', 1)">+1</button>
+            <button class="btn-secondary btn-sm" type="button" onclick="openMinisterModal('${esc(m.id)}')">✏️ Editar</button>
+            <button class="btn-danger btn-sm" type="button" onclick="deleteMinisterRotation('${esc(m.id)}')">Remover</button>
+          </div>
+        ` : ''}
+      </div>
+    `).join('') || '<p class="muted">Nenhum ministro cadastrado no rodízio.</p>';
+  }
+
+  const histEl = document.getElementById('rotationHistoryList');
+  if (histEl) {
+    histEl.innerHTML = rotationHistory.map(h => {
+      const c = allCases.find(x => x.id === h.case_id);
+      return `
+        <div class="mini-item">
+          <div>
+            <strong>${esc(h.minister_name)}</strong> <code class="badge-code">${esc(h.minister_badge)}</code>
+            <div class="muted">Processo: ${esc(c ? `${c.case_number} — ${c.title}` : h.case_id)}</div>
+          </div>
+          <span class="muted">${esc(new Date(h.distributed_at).toLocaleString('pt-BR'))}</span>
+        </div>
+      `;
+    }).join('') || '<p class="muted">Nenhuma distribuição realizada até o momento.</p>';
+  }
+}
+
+function openMinisterModal(id = null) {
+  if (!hasRole('admin')) return;
+  const userSel = document.getElementById('mrUserSelect');
+  const ministerUsers = allProfiles.filter(p => p.roles.includes('ministro'));
+  userSel.innerHTML = '<option value="">-- Sem usuário cadastrado --</option>' +
+    ministerUsers.map(u => `<option value="${esc(u.id)}">${esc(u.full_name)} (${esc(u.badge_number)})</option>`).join('');
+
+  if (id) {
+    const m = rotationMinisters.find(x => x.id === id);
+    if (!m) return;
+    document.getElementById('ministerModalTitle').textContent = 'Editar Ministro no Rodízio';
+    document.getElementById('mrId').value = m.id;
+    document.getElementById('mrName').value = m.full_name;
+    document.getElementById('mrBadge').value = m.badge_number;
+    userSel.value = m.user_id || '';
+    document.getElementById('mrCount').value = m.rapporteur_count;
+    document.getElementById('mrOrder').value = m.queue_order;
+    document.getElementById('mrActive').checked = !!m.is_active;
+  } else {
+    document.getElementById('ministerModalTitle').textContent = 'Adicionar Ministro ao Rodízio';
+    document.getElementById('ministerForm').reset();
+    document.getElementById('mrId').value = '';
+    document.getElementById('mrBadge').value = `MIN-${brasiliaYear()}-${String(rotationMinisters.length + 1).padStart(4, '0')}`;
+    document.getElementById('mrOrder').value = rotationMinisters.length + 1;
+    document.getElementById('mrActive').checked = true;
+  }
+  openModal('ministerModal');
+}
+
+async function saveMinisterRotation(e) {
+  e.preventDefault();
+  if (!hasRole('admin')) return;
+  const id = document.getElementById('mrId').value;
+  const badge = document.getElementById('mrBadge').value.trim().toUpperCase();
+  if (!/^MIN-\d{4}-\d{4}$/.test(badge)) {
+    return alert('A matrícula ministerial deve seguir obrigatoriamente o padrão MIN-AAAA-NNNN (ex: MIN-2026-0001).');
+  }
+  const payload = {
+    full_name: document.getElementById('mrName').value.trim(),
+    badge_number: badge,
+    user_id: document.getElementById('mrUserSelect').value || null,
+    rapporteur_count: Math.max(0, Number(document.getElementById('mrCount').value || 0)),
+    queue_order: Math.max(0, Number(document.getElementById('mrOrder').value || 0)),
+    is_active: document.getElementById('mrActive').checked,
+    updated_at: new Date().toISOString()
+  };
+
+  const res = id
+    ? await sb.from('ministers_rotation').update(payload).eq('id', id)
+    : await sb.from('ministers_rotation').insert(payload);
+
+  if (res.error) return alert('Erro ao salvar ministro: ' + res.error.message);
+  closeModal('ministerModal');
+  await loadRotationPanel();
+}
+
+async function adjustMinisterCount(id, delta) {
+  if (!hasRole('admin')) return;
+  const m = rotationMinisters.find(x => x.id === id);
+  if (!m) return;
+  const nextCount = Math.max(0, Number(m.rapporteur_count || 0) + delta);
+  const { error } = await sb.from('ministers_rotation').update({ rapporteur_count: nextCount, updated_at: new Date().toISOString() }).eq('id', id);
+  if (error) return alert('Erro ao ajustar contagem: ' + error.message);
+  await loadRotationPanel();
+}
+
+async function deleteMinisterRotation(id) {
+  if (!hasRole('admin') || !confirm('Remover este ministro do rodízio?')) return;
+  const { error } = await sb.from('ministers_rotation').delete().eq('id', id);
+  if (error) return alert('Erro ao remover ministro (pode haver histórico vinculado; desative-o em Editar): ' + error.message);
+  await loadRotationPanel();
+}
+
+async function saveVotingSettings() {
+  if (!hasRole('admin')) return;
+  const payload = {
+    id: 1,
+    min_quorum: Math.max(1, Number(document.getElementById('vsMinQuorum').value || 3)),
+    majority_type: document.getElementById('vsMajorityType').value,
+    tie_breaker: document.getElementById('vsTieBreaker').value,
+    updated_at: new Date().toISOString()
+  };
+  const { error } = await sb.from('voting_settings').upsert(payload);
+  if (error) return alert('Erro ao salvar regras: ' + error.message);
+  votingSettings = payload;
+  alert('Regras de votação do STF salvas!');
+}
+
+// ============================================================================
+// ÁREA RESTRITA DOS MINISTROS & DISCUSSÕES PRIVADAS ENTRE MINISTROS
+// ============================================================================
+async function loadMinistersArea() {
+  if (!currentUser || !hasRole('ministro', 'admin')) return;
+  const myCases = allCases.filter(c => c.rapporteur_user_id === currentUser.id);
+  const votingCases = allCases.filter(c => c.voting_status === 'aberta');
+
+  const cardHtml = c => `
+    <div class="card case-card">
+      <div class="case-top">
+        <span class="case-num">${esc(c.case_number)} · ${esc(c.division)}</span>
+        <span class="status-badge status-${statusSlug(c.status)}">${esc(c.status)}</span>
+      </div>
+      <strong>${esc(c.title)}</strong>
+      <p class="muted">Relator: ${esc(c.rapporteur_name || 'Não distribuído')}</p>
+      <p class="muted">Votação: <strong>${esc(c.voting_status.replace('_', ' ').toUpperCase())}</strong></p>
+      <div class="actions-row" style="margin-top:auto;">
+        <button class="btn-primary btn-sm" type="button" onclick="openCaseDetail('${esc(c.id)}')">Abrir Autos</button>
+        ${c.rapporteur_user_id === currentUser.id ? `<button class="btn-secondary btn-sm" type="button" onclick="openGeneratorForCase('${esc(c.id)}', 'stf_despacho_inicial')">Despachar</button>` : ''}
+      </div>
+    </div>
+  `;
+
+  const myGrid = document.getElementById('ministerMyCasesGrid');
+  const allGrid = document.getElementById('ministerAllCasesGrid');
+  const voteGrid = document.getElementById('ministerVotingGrid');
+  if (myGrid) myGrid.innerHTML = myCases.map(cardHtml).join('') || '<p class="muted">Nenhum processo atribuído à sua relatoria no momento.</p>';
+  if (allGrid) allGrid.innerHTML = allCases.map(cardHtml).join('') || '<p class="muted">Nenhum processo disponível.</p>';
+  if (voteGrid) voteGrid.innerHTML = votingCases.map(cardHtml).join('') || '<p class="muted">Nenhuma votação aberta no momento.</p>';
+
+  const mdSel = document.getElementById('mdCaseSelect');
+  if (mdSel) {
+    const eligible = hasRole('admin') ? allCases : myCases;
+    mdSel.innerHTML = '<option value="">-- Selecione um processo --</option>' +
+      eligible.map(c => `<option value="${esc(c.id)}">${esc(c.case_number)} — ${esc(c.title)}</option>`).join('');
+  }
+  await loadMinisterDiscussions();
+}
+
+function switchMinisterSubtab(sub) {
+  document.querySelectorAll('#ministersSubtabs .subtab-btn').forEach(b => b.classList.toggle('active', b.dataset.subtab === sub));
+  document.querySelectorAll('.minister-subpanel').forEach(p => p.classList.add('hidden'));
+  document.getElementById(`ministerSub-${sub}`)?.classList.remove('hidden');
+}
+
+async function loadMinisterDiscussions() {
+  if (!hasRole('ministro', 'admin')) return;
+  const { data } = await sb.from('minister_discussions').select('*').order('created_at', { ascending: false });
+  ministerDiscussions = data || [];
+  const box = document.getElementById('ministerDiscussionsList');
+  if (!box) return;
+  box.innerHTML = ministerDiscussions.map(d => {
+    const c = allCases.find(x => x.id === d.case_id);
+    return `
+      <div class="mini-item">
+        <div>
+          <strong>🔒 ${esc(d.title)}</strong>
+          <div class="muted">Processo: ${esc(c ? c.case_number : d.case_id)} · Iniciada por ${esc(getProfileName(d.started_by))} · ${esc(new Date(d.created_at).toLocaleString('pt-BR'))}</div>
+        </div>
+        <button class="btn-primary btn-sm" type="button" onclick="openMinisterDiscussion('${esc(d.id)}')">Entrar na Discussão</button>
+      </div>
+    `;
+  }).join('') || '<p class="muted">Nenhuma discussão privada entre ministros aberta.</p>';
+}
+
+async function createMinisterDiscussion() {
+  const caseId = document.getElementById('mdCaseSelect').value;
+  const title = document.getElementById('mdTitleInput').value.trim();
+  if (!caseId || !title) return alert('Selecione o processo e informe o título da discussão.');
+  const { error } = await sb.from('minister_discussions').insert({
+    case_id: caseId,
+    started_by: currentUser.id,
+    title
+  });
+  if (error) return alert('Erro ao abrir discussão: ' + error.message);
+  document.getElementById('mdTitleInput').value = '';
+  await loadMinisterDiscussions();
+}
+
+async function openMinisterDiscussion(discId) {
+  activeDiscussionId = discId;
+  const d = ministerDiscussions.find(x => x.id === discId);
+  document.getElementById('mdModalTitle').textContent = `🔒 ${d?.title || 'Discussão Privada — STF'}`;
+  await loadMinisterDiscussionMessages(discId);
+  openModal('ministerDiscussionModal');
+}
+
+async function loadMinisterDiscussionMessages(discId) {
+  const { data } = await sb.from('minister_discussion_messages').select('*').eq('discussion_id', discId).order('created_at', { ascending: true });
+  const msgs = data || [];
+  const imgPaths = msgs.map(m => m.image_path).filter(Boolean);
+  const signed = {};
+  if (imgPaths.length) {
+    const { data: urls } = await sb.storage.from('chat-media').createSignedUrls(imgPaths, 3600);
+    (urls || []).forEach(u => { if (u.signedUrl) signed[u.path] = u.signedUrl; });
+  }
+  const list = document.getElementById('mdMessagesList');
+  list.innerHTML = msgs.map(m => `
+    <div class="chat-msg ${m.author_id === currentUser.id ? 'mine' : ''}">
+      <strong>${esc(getProfileName(m.author_id))}</strong>
+      ${m.content ? `<div style="white-space:pre-wrap;margin-top:3px;">${esc(m.content)}</div>` : ''}
+      ${m.image_path && signed[m.image_path] ? `<img class="chat-msg-img" src="${esc(signed[m.image_path])}" alt="Anexo" onclick="window.open('${esc(signed[m.image_path])}', '_blank')" />` : ''}
+      <div class="chat-msg-meta">${esc(new Date(m.created_at).toLocaleString('pt-BR'))}</div>
+    </div>
+  `).join('') || '<p class="muted">Nenhuma mensagem nesta deliberação.</p>';
+  list.scrollTop = list.scrollHeight;
+}
+
+function onMdImageSelected(input) {
+  const f = input.files?.[0];
+  input.value = '';
+  if (!f) return;
+  if (!isImageAttachment(f.name, f.type)) return alert('Envie apenas imagens JPG ou PNG.');
+  pendingMdImageFile = f;
+  const bar = document.getElementById('mdPendingImgBar');
+  bar.textContent = `Imagem pronta para envio: ${f.name}`;
+  bar.classList.remove('hidden');
+}
+
+async function sendMinisterDiscussionMsg(e) {
+  e.preventDefault();
+  if (!activeDiscussionId) return;
+  const input = document.getElementById('mdMessageInput');
+  const content = input.value.trim();
+  if (!content && !pendingMdImageFile) return;
+
+  let imagePath = null;
+  if (pendingMdImageFile) {
+    const safe = pendingMdImageFile.name.replace(/[^\w.-]/g, '_');
+    const path = `stf/${activeDiscussionId}/${Date.now()}_${safe}`;
+    const { error: upErr } = await sb.storage.from('chat-media').upload(path, pendingMdImageFile);
+    if (upErr) return alert('Erro ao enviar imagem: ' + upErr.message);
+    imagePath = path;
+  }
+
+  const { error } = await sb.from('minister_discussion_messages').insert({
+    discussion_id: activeDiscussionId,
+    author_id: currentUser.id,
+    content: content || null,
+    image_path: imagePath
+  });
+  if (error) return alert('Erro ao enviar mensagem: ' + error.message);
+
+  input.value = '';
+  pendingMdImageFile = null;
+  document.getElementById('mdPendingImgBar').classList.add('hidden');
+  await loadMinisterDiscussionMessages(activeDiscussionId);
+}
+
+// ============================================================================
+// PERFIS DE USUÁRIOS & PLAYER DE MÚSICA VALIDADO (SPOTIFY / YOUTUBE)
+// ============================================================================
+function buildSafeMusicEmbed(rawUrl) {
+  const url = String(rawUrl || '').trim();
+  if (!url) return '';
+
+  // Spotify: track, album, playlist, episode
+  const sp = url.match(/^https:\/\/open\.spotify\.com\/(?:intl-[a-z]{2}\/)?(track|album|playlist|episode)\/([A-Za-z0-9]{10,40})/i);
+  if (sp) {
+    const src = `https://open.spotify.com/embed/${sp[1].toLowerCase()}/${sp[2]}?utm_source=generator`;
+    return `<div class="music-embed-wrap"><iframe src="${esc(src)}" height="152" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" loading="lazy"></iframe></div>`;
+  }
+
+  // YouTube: watch?v=, youtu.be/, shorts/
+  const yt = url.match(/^https:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?v=|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i);
+  if (yt) {
+    const src = `https://www.youtube-nocookie.com/embed/${yt[1]}`;
+    return `<div class="music-embed-wrap"><iframe src="${esc(src)}" height="200" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen loading="lazy"></iframe></div>`;
+  }
+
+  return '<p class="muted" style="font-size:12px;">Link de música não reconhecido (use um link válido do Spotify ou YouTube).</p>';
+}
+
+function loadMyProfileForm() {
+  if (!currentProfile) return;
+  document.getElementById('profName').value = currentProfile.full_name || '';
+  document.getElementById('profAge').value = currentProfile.age ?? '';
+  document.getElementById('profCountry').value = currentProfile.country || '';
+  document.getElementById('profEducation').value = currentProfile.education || '';
+  document.getElementById('profBio').value = currentProfile.bio || '';
+  document.getElementById('profMusic').value = currentProfile.music_url || '';
+  renderProfileCard(currentProfile, 'myProfilePreviewBody');
+}
+
+function renderProfileCard(p, targetId) {
+  const el = document.getElementById(targetId);
+  if (!el || !p) return;
+  const followers = userFollows.filter(f => f.following_id === p.id).length;
+  const following = userFollows.filter(f => f.follower_id === p.id).length;
+  el.innerHTML = `
+    <div>
+      <strong style="font-size:16px;color:var(--accent);">${esc(p.full_name)}</strong>
+      <div class="muted">${esc((p.roles || []).map(roleLabel).join(' · '))} · <code class="badge-code">${esc(p.badge_number || '—')}</code></div>
+    </div>
+    <div class="profile-meta-grid">
+      <div><strong>Idade:</strong> ${p.age ? esc(p.age + ' anos') : 'Não informada'}</div>
+      <div><strong>País:</strong> ${esc(p.country || 'Não informado')}</div>
+      <div style="grid-column:1 / -1;"><strong>Formação Acadêmica:</strong> ${esc(p.education || 'Não informada')}</div>
+      <div><strong>Seguidores:</strong> ${followers}</div>
+      <div><strong>Seguindo:</strong> ${following}</div>
+    </div>
+    <div style="margin-top:8px;">
+      <strong>Biografia</strong>
+      <p style="white-space:pre-wrap;margin:4px 0;font-size:13px;">${esc(p.bio || 'Sem biografia cadastrada.')}</p>
+    </div>
+    ${p.music_url ? buildSafeMusicEmbed(p.music_url) : ''}
+  `;
+}
+
+async function saveMyProfile(e) {
+  e.preventDefault();
+  const musicUrl = document.getElementById('profMusic').value.trim();
+  if (musicUrl && !buildSafeMusicEmbed(musicUrl).includes('<iframe')) {
+    return alert('Insira um link válido do Spotify (open.spotify.com/...) ou do YouTube (youtube.com/watch?v=... ou youtu.be/...).');
+  }
+  const ageVal = document.getElementById('profAge').value;
+  const payload = {
+    full_name: document.getElementById('profName').value.trim(),
+    age: ageVal ? Number(ageVal) : null,
+    country: document.getElementById('profCountry').value.trim() || null,
+    education: document.getElementById('profEducation').value.trim() || null,
+    bio: document.getElementById('profBio').value.trim() || null,
+    music_url: musicUrl || null
+  };
+  const { data, error } = await sb.from('profiles').update(payload).eq('id', currentUser.id).select().single();
+  if (error) return alert('Erro ao salvar perfil: ' + error.message);
+  currentProfile = data;
+  await loadProfiles();
+  renderProfileCard(currentProfile, 'myProfilePreviewBody');
+  applyRoleVisibility();
+  alert('Perfil atualizado com sucesso!');
+}
+
+function openUserProfileModal(userId) {
+  const p = getProfile(userId);
+  if (!p) return;
+  document.getElementById('upModalTitle').textContent = `Perfil — ${p.full_name}`;
+  renderProfileCard(p, 'upModalBody');
+  openModal('userProfileModal');
+}
+
+// ============================================================================
+// FÓRUM ONLINE & SEGUIDORES
+// ============================================================================
+function switchForumSubtab(sub) {
+  document.querySelectorAll('#forumSubtabs .subtab-btn').forEach(b => b.classList.toggle('active', b.dataset.subtab === sub));
+  document.querySelectorAll('.forum-subpanel').forEach(p => p.classList.add('hidden'));
+  document.getElementById(`forumSub-${sub}`)?.classList.remove('hidden');
+}
+
+async function loadForumAll() {
+  await Promise.all([loadForumPosts(), loadFollows()]);
+}
+
+async function loadForumPosts() {
+  const [{ data: posts }, { data: likes }, { data: replies }] = await Promise.all([
+    sb.from('forum_posts').select('*').order('created_at', { ascending: false }).limit(80),
+    sb.from('forum_likes').select('*'),
+    sb.from('forum_replies').select('*').order('created_at', { ascending: true })
+  ]);
+  forumPosts = posts || [];
+  forumLikes = likes || [];
+  forumReplies = replies || [];
+  renderForumPosts();
+}
+
+function renderForumPosts() {
+  const list = document.getElementById('forumPostsList');
+  if (!list || !currentUser) return;
+  list.innerHTML = forumPosts.map(post => {
+    const likes = forumLikes.filter(l => l.post_id === post.id);
+    const likedByMe = likes.some(l => l.user_id === currentUser.id);
+    const replies = forumReplies.filter(r => r.post_id === post.id);
+    const isMine = post.author_id === currentUser.id;
+    return `
+      <article class="card forum-post-card">
+        <div class="forum-post-head">
+          <div>
+            <button class="forum-author-btn" type="button" onclick="openUserProfileModal('${esc(post.author_id)}')">${esc(getProfileName(post.author_id))}</button>
+            <div class="muted" style="margin:2px 0 0;font-size:11.5px;">
+              ${esc(new Date(post.created_at).toLocaleString('pt-BR'))}
+              ${post.edited_at ? ` · editado em ${esc(new Date(post.edited_at).toLocaleString('pt-BR'))}` : ''}
+            </div>
+          </div>
+          ${isMine || hasRole('admin') ? `
+            <div class="actions-row">
+              ${isMine ? `<button class="btn-secondary btn-sm" type="button" onclick="editForumPost('${esc(post.id)}')">Editar</button>` : ''}
+              <button class="btn-danger btn-sm" type="button" onclick="deleteForumPost('${esc(post.id)}')">Excluir</button>
+            </div>
+          ` : ''}
+        </div>
+        <p class="forum-post-body">${esc(post.content)}</p>
+        <div class="forum-post-actions">
+          <button class="btn-secondary btn-sm" type="button" onclick="toggleForumLike('${esc(post.id)}')">
+            ${likedByMe ? '❤️ Curtido' : '🤍 Curtir'} (${likes.length})
+          </button>
+          <span class="muted" style="font-size:12px;">💬 ${replies.length} resposta(s)</span>
+        </div>
+        <div class="forum-replies">
+          ${replies.map(r => `
+            <div class="forum-reply-item">
+              <div style="display:flex;justify-content:space-between;gap:8px;">
+                <button class="forum-author-btn" style="font-size:12px;" type="button" onclick="openUserProfileModal('${esc(r.author_id)}')">${esc(getProfileName(r.author_id))}</button>
+                <span class="muted" style="font-size:11px;">${esc(new Date(r.created_at).toLocaleString('pt-BR'))}</span>
+              </div>
+              <div style="white-space:pre-wrap;margin-top:3px;">${esc(r.content)}</div>
+            </div>
+          `).join('')}
+          <div class="actions-row" style="margin-top:4px;">
+            <input type="text" id="replyInput_${esc(post.id)}" placeholder="Escrever uma resposta..." style="flex:1;" />
+            <button class="btn-primary btn-sm" type="button" onclick="createForumReply('${esc(post.id)}')">Responder</button>
+          </div>
+        </div>
+      </article>
+    `;
+  }).join('') || '<p class="muted">Nenhuma publicação no fórum ainda. Seja o primeiro a publicar!</p>';
+}
+
+async function createForumPost() {
+  const el = document.getElementById('newPostContent');
+  const content = el.value.trim();
+  if (!content) return;
+  const { error } = await sb.from('forum_posts').insert({ author_id: currentUser.id, content });
+  if (error) return alert('Erro ao publicar: ' + error.message);
+  el.value = '';
+  await loadForumPosts();
+}
+
+async function editForumPost(postId) {
+  const post = forumPosts.find(p => p.id === postId);
+  if (!post) return;
+  const next = prompt('Editar publicação:', post.content);
+  if (next === null || !next.trim()) return;
+  const { error } = await sb.from('forum_posts').update({ content: next.trim(), edited_at: new Date().toISOString() }).eq('id', postId);
+  if (error) return alert('Erro ao editar: ' + error.message);
+  await loadForumPosts();
+}
+
+async function deleteForumPost(postId) {
+  if (!confirm('Excluir esta publicação?')) return;
+  const { error } = await sb.from('forum_posts').delete().eq('id', postId);
+  if (error) return alert('Erro ao excluir: ' + error.message);
+  await loadForumPosts();
+}
+
+async function toggleForumLike(postId) {
+  const exists = forumLikes.some(l => l.post_id === postId && l.user_id === currentUser.id);
+  const res = exists
+    ? await sb.from('forum_likes').delete().eq('post_id', postId).eq('user_id', currentUser.id)
+    : await sb.from('forum_likes').insert({ post_id: postId, user_id: currentUser.id });
+  if (res.error) return alert('Erro ao curtir: ' + res.error.message);
+  await loadForumPosts();
+}
+
+async function createForumReply(postId) {
+  const input = document.getElementById(`replyInput_${postId}`);
+  const content = (input?.value || '').trim();
+  if (!content) return;
+  const { error } = await sb.from('forum_replies').insert({ post_id: postId, author_id: currentUser.id, content });
+  if (error) return alert('Erro ao responder: ' + error.message);
+  input.value = '';
+  await loadForumPosts();
+}
+
+async function loadFollows() {
+  const { data } = await sb.from('user_follows').select('*');
+  userFollows = data || [];
+  renderPeopleDirectory();
+  if (currentProfile) renderProfileCard(currentProfile, 'myProfilePreviewBody');
+}
+
+function renderPeopleDirectory() {
+  if (!currentUser) return;
+  const myFollowers = userFollows.filter(f => f.following_id === currentUser.id);
+  const myFollowing = userFollows.filter(f => f.follower_id === currentUser.id);
+
+  const fc = document.getElementById('followersCount');
+  const fgc = document.getElementById('followingCount');
+  if (fc) fc.textContent = myFollowers.length;
+  if (fgc) fgc.textContent = myFollowing.length;
+
+  const flBox = document.getElementById('myFollowersList');
+  if (flBox) {
+    flBox.innerHTML = myFollowers.map(f => `
+      <div class="mini-item">
+        <button class="forum-author-btn" type="button" onclick="openUserProfileModal('${esc(f.follower_id)}')">${esc(getProfileName(f.follower_id))}</button>
+        <button class="btn-danger btn-sm" type="button" onclick="removeFollower('${esc(f.follower_id)}')">Remover seguidor</button>
+      </div>
+    `).join('') || '<p class="muted">Nenhum seguidor ainda.</p>';
+  }
+
+  const fgBox = document.getElementById('myFollowingList');
+  if (fgBox) {
+    fgBox.innerHTML = myFollowing.map(f => `
+      <div class="mini-item">
+        <button class="forum-author-btn" type="button" onclick="openUserProfileModal('${esc(f.following_id)}')">${esc(getProfileName(f.following_id))}</button>
+        <button class="btn-secondary btn-sm" type="button" onclick="unfollowUser('${esc(f.following_id)}')">Deixar de seguir</button>
+      </div>
+    `).join('') || '<p class="muted">Você ainda não segue ninguém.</p>';
+  }
+
+  const q = (document.getElementById('peopleSearch')?.value || '').toLowerCase();
+  const dirBox = document.getElementById('peopleDirectoryList');
+  if (dirBox) {
+    const others = allProfiles.filter(u => u.id !== currentUser.id && `${u.full_name} ${(u.roles||[]).join(' ')}`.toLowerCase().includes(q));
+    dirBox.innerHTML = others.map(u => {
+      const isFollowing = myFollowing.some(f => f.following_id === u.id);
+      return `
+        <div class="mini-item">
+          <div>
+            <button class="forum-author-btn" type="button" onclick="openUserProfileModal('${esc(u.id)}')">${esc(u.full_name)}</button>
+            <div class="muted">${esc((u.roles || []).map(roleLabel).join(', '))}</div>
+          </div>
+          <div class="actions-row">
+            <button class="btn-secondary btn-sm" type="button" onclick="inviteToPrivateChat('${esc(u.id)}')">💬 Chat</button>
+            ${isFollowing
+              ? `<button class="btn-secondary btn-sm" type="button" onclick="unfollowUser('${esc(u.id)}')">Seguindo ✓</button>`
+              : `<button class="btn-primary btn-sm" type="button" onclick="followUser('${esc(u.id)}')">Seguir</button>`
+            }
+          </div>
+        </div>
+      `;
+    }).join('') || '<p class="muted">Nenhum usuário encontrado.</p>';
+  }
+}
+
+async function followUser(targetId) {
+  if (targetId === currentUser.id) return;
+  const { error } = await sb.from('user_follows').insert({ follower_id: currentUser.id, following_id: targetId });
+  if (error && !error.message.includes('duplicate')) return alert('Erro ao seguir: ' + error.message);
+  await loadFollows();
+}
+
+async function unfollowUser(targetId) {
+  const { error } = await sb.from('user_follows').delete().eq('follower_id', currentUser.id).eq('following_id', targetId);
+  if (error) return alert('Erro: ' + error.message);
+  await loadFollows();
+}
+
+async function removeFollower(followerId) {
+  const { error } = await sb.from('user_follows').delete().eq('follower_id', followerId).eq('following_id', currentUser.id);
+  if (error) return alert('Erro: ' + error.message);
+  await loadFollows();
+}
+
+// ============================================================================
+// CHAT PRIVADO (CONVITES, IMAGENS JPG/PNG, AUDITORIA DE EDIÇÕES E SAÍDA)
+// ============================================================================
+function populateChatInviteSelect() {
+  const sel = document.getElementById('chatInviteSelect');
+  if (!sel || !currentUser) return;
+  sel.innerHTML = '<option value="">+ Convidar usuário para chat...</option>' +
+    allProfiles.filter(u => u.id !== currentUser.id)
+      .map(u => `<option value="${esc(u.id)}">${esc(u.full_name)}</option>`).join('');
+}
+
+async function loadPrivateConversations() {
+  if (!currentUser) return;
+  const [{ data: convs }, { data: mems }] = await Promise.all([
+    sb.from('private_conversations').select('*').neq('status', 'closed').order('created_at', { ascending: false }),
+    sb.from('private_conversation_members').select('*')
+  ]);
+  privateConversations = convs || [];
+  privateMembers = mems || [];
+  renderConversationList();
+  if (activeConversationId) {
+    if (!privateConversations.some(c => c.id === activeConversationId)) {
+      activeConversationId = null;
+      document.getElementById('chatActiveWrap')?.classList.add('hidden');
+      document.getElementById('chatEmptyState')?.classList.remove('hidden');
+    } else {
+      await loadConversationMessages(activeConversationId);
+    }
+  }
+}
+
+function renderConversationList() {
+  const list = document.getElementById('chatConvList');
+  if (!list || !currentUser) return;
+  let pendingCount = 0;
+
+  list.innerHTML = privateConversations.map(c => {
+    const members = privateMembers.filter(m => m.conversation_id === c.id);
+    const me = members.find(m => m.user_id === currentUser.id);
+    if (!me || me.left_at) return '';
+    if (me.invite_status === 'pending') pendingCount += 1;
+    const peer = members.find(m => m.user_id !== currentUser.id);
+    const peerName = peer ? getProfileName(peer.user_id) : 'Conversa Privada';
+    return `
+      <div class="chat-conv-item ${activeConversationId === c.id ? 'active' : ''}" onclick="openConversation('${esc(c.id)}')">
+        <div>
+          <strong>${esc(peerName)}</strong>
+          <div class="muted" style="font-size:11px;margin:0;">${me.invite_status === 'pending' ? '📩 Convite pendente' : 'Conversa privada'}</div>
+        </div>
+      </div>
+    `;
+  }).join('') || '<p class="muted">Nenhuma conversa ativa.</p>';
+
+  const badge = document.getElementById('chatUnreadBadge');
+  if (badge) {
+    badge.textContent = pendingCount;
+    badge.classList.toggle('hidden', pendingCount === 0);
+  }
+}
+
+async function inviteToPrivateChat(targetUserId) {
+  if (!targetUserId || targetUserId === currentUser.id) return;
+  const { data: conv, error: cErr } = await sb.from('private_conversations')
+    .insert({ created_by: currentUser.id, status: 'pending' })
+    .select().single();
+  if (cErr) return alert('Erro ao iniciar conversa: ' + cErr.message);
+
+  const { error: mErr } = await sb.from('private_conversation_members').insert([
+    { conversation_id: conv.id, user_id: currentUser.id, invite_status: 'accepted' },
+    { conversation_id: conv.id, user_id: targetUserId, invite_status: 'pending' }
+  ]);
+  if (mErr) return alert('Erro ao convidar usuário: ' + mErr.message);
+
+  await sendNotification(targetUserId, null, 'Convite para Chat Privado', `${currentProfile.full_name} convidou você para uma conversa privada no Fórum.`);
+  switchTab('forum');
+  switchForumSubtab('chat');
+  await loadPrivateConversations();
+  await openConversation(conv.id);
+}
+
+async function openConversation(convId) {
+  activeConversationId = convId;
+  document.getElementById('chatLayout')?.classList.add('in-chat');
+  document.getElementById('chatEmptyState')?.classList.add('hidden');
+  document.getElementById('chatActiveWrap')?.classList.remove('hidden');
+  renderConversationList();
+
+  const members = privateMembers.filter(m => m.conversation_id === convId);
+  const me = members.find(m => m.user_id === currentUser.id);
+  const peer = members.find(m => m.user_id !== currentUser.id);
+  document.getElementById('chatPeerName').textContent = peer ? getProfileName(peer.user_id) : 'Conversa Privada';
+  document.getElementById('chatPeerStatus').textContent = peer?.left_at ? 'Participante saiu da conversa' : 'Chat privado protegido por RLS';
+
+  const isPending = me?.invite_status === 'pending';
+  document.getElementById('chatInviteBanner').classList.toggle('hidden', !isPending);
+  document.getElementById('chatComposerForm').classList.toggle('hidden', isPending);
+
+  await loadConversationMessages(convId);
+}
+
+function backToChatList() {
+  document.getElementById('chatLayout')?.classList.remove('in-chat');
+}
+
+async function respondChatInvite(decision) {
+  if (!activeConversationId) return;
+  const update = decision === 'accepted'
+    ? { invite_status: 'accepted' }
+    : { invite_status: 'declined', left_at: new Date().toISOString() };
+  const { error } = await sb.from('private_conversation_members')
+    .update(update)
+    .eq('conversation_id', activeConversationId)
+    .eq('user_id', currentUser.id);
+  if (error) return alert('Erro ao responder convite: ' + error.message);
+
+  if (decision === 'accepted') {
+    await sb.from('private_conversations').update({ status: 'active' }).eq('id', activeConversationId);
+  } else {
+    activeConversationId = null;
+    backToChatList();
+  }
+  await loadPrivateConversations();
+}
+
+async function leaveActiveConversation() {
+  if (!activeConversationId || !confirm('Sair desta conversa privada? Se ambos saírem, ela será encerrada.')) return;
+  const { error } = await sb.from('private_conversation_members')
+    .update({ left_at: new Date().toISOString() })
+    .eq('conversation_id', activeConversationId)
+    .eq('user_id', currentUser.id);
+  if (error) return alert('Erro ao sair da conversa: ' + error.message);
+  activeConversationId = null;
+  backToChatList();
+  await loadPrivateConversations();
+}
+
+async function loadConversationMessages(convId) {
+  const { data } = await sb.from('private_messages')
+    .select('*')
+    .eq('conversation_id', convId)
+    .order('created_at', { ascending: true });
+  activeConversationMessages = data || [];
+
+  const imgPaths = activeConversationMessages.map(m => m.image_path).filter(Boolean);
+  const signed = {};
+  if (imgPaths.length) {
+    const { data: urls } = await sb.storage.from('chat-media').createSignedUrls(imgPaths, 3600);
+    (urls || []).forEach(u => { if (u.signedUrl) signed[u.path] = u.signedUrl; });
+  }
+
+  const box = document.getElementById('chatMessagesList');
+  box.innerHTML = activeConversationMessages.map(m => {
+    const isMine = m.sender_id === currentUser.id;
+    return `
+      <div class="chat-msg ${isMine ? 'mine' : ''}">
+        <div style="font-size:11px;font-weight:700;color:var(--accent);">${esc(getProfileName(m.sender_id))}</div>
+        ${m.is_deleted
+          ? '<em class="muted">Mensagem excluída.</em>'
+          : `${m.content ? `<div style="white-space:pre-wrap;margin-top:2px;">${esc(m.content)}</div>` : ''}
+             ${m.image_path && signed[m.image_path] ? `<img class="chat-msg-img" src="${esc(signed[m.image_path])}" alt="Imagem enviada" onclick="window.open('${esc(signed[m.image_path])}', '_blank')" />` : ''}`
+        }
+        <div class="chat-msg-meta">
+          <span>${esc(new Date(m.created_at).toLocaleString('pt-BR'))}</span>
+          ${m.is_edited && !m.is_deleted ? `<button type="button" class="link-btn" style="font-size:10.5px;" onclick="openMessageAudit('${esc(m.id)}')">(editada)</button>` : ''}
+          ${isMine && !m.is_deleted ? `
+            <button type="button" class="link-btn" style="font-size:10.5px;" onclick="editPrivateMessage('${esc(m.id)}')">Editar</button>
+            <button type="button" class="link-btn" style="font-size:10.5px;color:var(--danger);" onclick="deletePrivateMessage('${esc(m.id)}')">Excluir</button>
+          ` : ''}
+        </div>
+      </div>
+    `;
+  }).join('') || '<p class="muted">Nenhuma mensagem ainda.</p>';
+  box.scrollTop = box.scrollHeight;
+}
+
+function onChatImageSelected(input) {
+  const f = input.files?.[0];
+  input.value = '';
+  if (!f) return;
+  if (!isImageAttachment(f.name, f.type)) return alert('Formato não permitido. Envie apenas imagens JPG ou PNG.');
+  pendingChatImageFile = f;
+  const bar = document.getElementById('chatPendingImgBar');
+  bar.textContent = `Imagem selecionada: ${f.name}`;
+  bar.classList.remove('hidden');
+}
+
+async function sendPrivateMessage(e) {
+  e.preventDefault();
+  if (!activeConversationId) return;
+  const input = document.getElementById('chatMessageInput');
+  const content = input.value.trim();
+  if (!content && !pendingChatImageFile) return;
+
+  let imagePath = null;
+  if (pendingChatImageFile) {
+    const safe = pendingChatImageFile.name.replace(/[^\w.-]/g, '_');
+    const path = `dm/${activeConversationId}/${Date.now()}_${safe}`;
+    const { error: upErr } = await sb.storage.from('chat-media').upload(path, pendingChatImageFile);
+    if (upErr) return alert('Erro ao enviar imagem: ' + upErr.message);
+    imagePath = path;
+  }
+
+  const { error } = await sb.from('private_messages').insert({
+    conversation_id: activeConversationId,
+    sender_id: currentUser.id,
+    content: content || null,
+    image_path: imagePath
+  });
+  if (error) return alert('Erro ao enviar mensagem: ' + error.message);
+
+  input.value = '';
+  pendingChatImageFile = null;
+  document.getElementById('chatPendingImgBar').classList.add('hidden');
+
+  const peer = privateMembers.find(m => m.conversation_id === activeConversationId && m.user_id !== currentUser.id && !m.left_at);
+  if (peer) {
+    await sendNotification(peer.user_id, null, 'Nova Mensagem Privada', `${currentProfile.full_name} enviou uma mensagem privada.`);
+  }
+  await loadConversationMessages(activeConversationId);
+}
+
+async function editPrivateMessage(msgId) {
+  const msg = activeConversationMessages.find(m => m.id === msgId);
+  if (!msg) return;
+  const next = prompt('Editar mensagem (o histórico original ficará registrado em auditoria):', msg.content || '');
+  if (next === null || !next.trim()) return;
+  const { error } = await sb.from('private_messages').update({ content: next.trim() }).eq('id', msgId);
+  if (error) return alert('Erro ao editar mensagem: ' + error.message);
+  await loadConversationMessages(activeConversationId);
+}
+
+async function deletePrivateMessage(msgId) {
+  if (!confirm('Excluir esta mensagem?')) return;
+  const { error } = await sb.from('private_messages').update({ is_deleted: true, content: null }).eq('id', msgId);
+  if (error) return alert('Erro ao excluir mensagem: ' + error.message);
+  await loadConversationMessages(activeConversationId);
+}
+
+async function openMessageAudit(msgId) {
+  const { data } = await sb.from('private_message_edits')
+    .select('*')
+    .eq('message_id', msgId)
+    .order('edited_at', { ascending: false });
+  const body = document.getElementById('messageAuditBody');
+  body.innerHTML = (data || []).map(ed => `
+    <div class="mini-item" style="flex-direction:column;align-items:flex-start;">
+      <div><strong>Conteúdo anterior:</strong> ${esc(ed.previous_content || '')}</div>
+      <div class="muted">Enviada originalmente em ${esc(new Date(ed.original_sent_at).toLocaleString('pt-BR'))} · Editada em ${esc(new Date(ed.edited_at).toLocaleString('pt-BR'))}</div>
+    </div>
+  `).join('') || '<p class="muted">Sem registros de edição.</p>';
+  openModal('messageAuditModal');
+}
+
+// ============================================================================
+// LIGHTBOX, ANEXOS, STATUS, DEFESA, COMENTÁRIOS E CONCLUSÃO (PRESERVADOS)
+// ============================================================================
 function openImageLightboxById(attId) {
   const idx = activeImageItems.findIndex(item => item.id === attId);
   if (idx < 0) return;
@@ -1136,6 +2446,7 @@ function renderLightbox() {
 }
 
 async function moveAttachment(caseId, attId, direction) {
+  if (isViewOnlyDefense()) return alert('Seu acesso é somente leitura.');
   const ordered = [...activeCaseAttachments];
   const idx = ordered.findIndex(a => a.id === attId);
   const targetIdx = idx + direction;
@@ -1202,9 +2513,9 @@ function openDocViewer(d) {
 
     paper.innerHTML = `
       <div class="paper-header">
-      ${paperLogoHtml()}
+        ${paperLogoHtml()}
         <div class="paper-org">DEPARTAMENTO DE JUSTIÇA · ESTADO DA FLÓRIDA</div>
-        <div class="paper-unit">DOCUMENTO FINAL CONSOLIDADO — SENTENÇA DEFINTIVA</div>
+        <div class="paper-unit">DOCUMENTO FINAL CONSOLIDADO — SENTENÇA DEFINITIVA</div>
       </div>
       <div class="paper-meta">
         <div><strong>PROCESSO:</strong> ${esc(data.protocol || caseCtx?.case_number || 'N/A')}</div>
@@ -1238,7 +2549,7 @@ function openDocViewer(d) {
     const bodyContent = data.body || data.judge_ruling || '';
     paper.innerHTML = `
       <div class="paper-header">
-      ${paperLogoHtml()}
+        ${paperLogoHtml()}
         <div class="paper-org">${esc(data.org || tpl?.org_name || 'DEPARTAMENTO DE JUSTIÇA')}</div>
         <div class="paper-unit">${esc(data.unit || tpl?.unit_name || 'AUTOS OFICIAIS')}</div>
       </div>
@@ -1324,6 +2635,7 @@ async function removeDefenseFromCase(caseId, defenseRowId) {
 async function uploadMoreFiles(caseId, input) {
   const files = Array.from(input.files || []);
   input.value = '';
+  if (isViewOnlyDefense()) return alert('Seu acesso é somente leitura.');
   if (files.length === 0) return;
 
   const valid = [];
@@ -1368,6 +2680,7 @@ async function uploadMoreFiles(caseId, input) {
 }
 
 async function postComment(caseId, type) {
+  if (isViewOnlyDefense()) return alert('Seu acesso é somente leitura.');
   const content = document.getElementById('cdCommentText').value.trim();
   if (!content) return;
   const { error } = await sb.from('case_comments').insert({
@@ -1392,6 +2705,7 @@ async function postComment(caseId, type) {
   } else {
     recipients.add(c.created_by);
     if (c.prosecutor_id) recipients.add(c.prosecutor_id);
+    if (c.rapporteur_user_id) recipients.add(c.rapporteur_user_id);
     if (currentUser.id === c.created_by) {
       allProfiles.filter(p => p.roles.some(r => MP_ROLES.includes(r))).forEach(p => recipients.add(p.id));
     }
@@ -1428,13 +2742,7 @@ async function concludeCase(caseId) {
     updated_at: concludedAt
   }).eq('id', caseId);
 
-  if (error) {
-    return alert(
-      error.message.includes('requested_sentence') || error.message.includes('rapporteur_name')
-        ? 'Execute primeiro o script SQL atualizado no Supabase para criar os campos de Sentença Requerida e Relator.'
-        : 'Erro ao concluir processo: ' + error.message
-    );
-  }
+  if (error) return alert('Erro ao concluir processo: ' + error.message);
 
   const c = activeCaseData;
   const { error: docErr } = await sb.from('case_documents').insert({
@@ -1444,7 +2752,7 @@ async function concludeCase(caseId) {
     doc_title: 'Sentença Final Consolidada',
     doc_data: {
       protocol: c?.case_number || '',
-      investigated: c?.involved_parties || '',
+      investigated: c?.defendant_name || c?.involved_parties || '',
       description: c?.description || '',
       requested_sentence: requestedSentence,
       rapporteur_name: rapporteurName,
@@ -1464,6 +2772,7 @@ async function concludeCase(caseId) {
   const recipients = new Set();
   if (c?.created_by) recipients.add(c.created_by);
   if (c?.prosecutor_id) recipients.add(c.prosecutor_id);
+  if (c?.rapporteur_user_id) recipients.add(c.rapporteur_user_id);
   (defRows || []).forEach(r => recipients.add(r.user_id));
   allProfiles.filter(p => p.roles.some(r => MP_ROLES.includes(r))).forEach(p => recipients.add(p.id));
 
@@ -1504,7 +2813,7 @@ async function saveConclusionUpdate(caseId) {
   const c = activeCaseData;
   const docPayload = {
     protocol: c?.case_number || '',
-    investigated: c?.involved_parties || '',
+    investigated: c?.defendant_name || c?.involved_parties || '',
     description: c?.description || '',
     requested_sentence: requestedSentence,
     rapporteur_name: rapporteurName,
@@ -1543,28 +2852,47 @@ async function deleteCase(caseId) {
 }
 
 // ============================================================================
-// GERADOR E EDITOR DE MODELOS DE DOCUMENTOS (PDF & JPG)
+// GERADOR E EDITOR DE MODELOS DE DOCUMENTOS (FILTRADO POR CARGO + STF)
 // ============================================================================
+function getAllowedTemplatesForCurrentUser() {
+  if (hasRole('admin')) return allTemplates;
+  const isMin = hasRole('ministro');
+  const isMP = hasRole('pgr', 'pge', 'corregedoria');
+  const isProm = hasRole('promotor');
+
+  return allTemplates.filter(t => {
+    if (t.category === 'stf') return isMin;
+    if (isMin && !isMP && !isProm) return false;
+    if (isMP) return true;
+    if (isProm) return !!t.released_to_prosecutors || t.category === 'denuncia_fl';
+    return false;
+  });
+}
+
 async function loadTemplates() {
   const { data } = await sb.from('document_templates').select('*').order('category').order('protocol_default');
   allTemplates = data || [];
 
+  const visibleTemplates = getAllowedTemplatesForCurrentUser();
   const sel = document.getElementById('docTemplateSelect');
   const prevSlug = sel.value;
 
-  const groups = ['denuncia_fl', 'pgr', 'pge', 'corregedoria'];
+  const groups = ['stf', 'denuncia_fl', 'pgr', 'pge', 'corregedoria'];
   sel.innerHTML = groups.map(cat => {
-    const items = allTemplates.filter(t => t.category === cat);
+    const items = visibleTemplates.filter(t => t.category === cat);
     if (items.length === 0) return '';
     return `<optgroup label="${esc(CATEGORY_LABELS[cat] || cat.toUpperCase())}">` +
       items.map(t => `<option value="${esc(t.slug)}">${esc(t.title)}</option>`).join('') +
       `</optgroup>`;
   }).join('');
 
-  if (prevSlug && allTemplates.some(t => t.slug === prevSlug)) {
+  if (prevSlug && visibleTemplates.some(t => t.slug === prevSlug)) {
     sel.value = prevSlug;
   }
-  if (allTemplates.length > 0 && !prevSlug) {
+  if (visibleTemplates.length > 0 && !sel.value) {
+    sel.value = visibleTemplates[0].slug;
+  }
+  if (visibleTemplates.length > 0 && !prevSlug) {
     loadSelectedTemplate();
   }
 
@@ -1586,6 +2914,7 @@ async function loadTemplates() {
 }
 
 function defaultRoleTitleForTemplate(tpl) {
+  if (tpl.category === 'stf' && hasRole('ministro')) return 'Ministro Relator — Supremo Tribunal Federal';
   if (tpl.category === 'pgr' && hasRole('pgr')) return 'Procuradora-Geral da República';
   if (tpl.category === 'pge' && hasRole('pge')) return 'Procuradora-Geral do Estado';
   if (tpl.category === 'corregedoria' && hasRole('corregedoria')) return 'Corregedora-Geral / Corregedoria';
@@ -1646,7 +2975,7 @@ function onSelectDocCase() {
   const c = allCases.find(x => x.id === caseId);
   if (!c) return;
   document.getElementById('fProtocol').value = c.case_number;
-  document.getElementById('fInvestigated').value = c.involved_parties || '';
+  document.getElementById('fInvestigated').value = c.defendant_name || c.involved_parties || '';
   renderDocPreview();
 }
 
@@ -1672,7 +3001,7 @@ function renderDocPreview() {
 }
 
 // ----------------------------------------------------------------------------
-// Rascunhos locais (vários por usuário/navegador) e edição de documentos
+// Rascunhos locais e edição de documentos
 // ----------------------------------------------------------------------------
 const DOC_DRAFTS_KEY = 'rpg_doc_drafts_v2';
 
@@ -1686,24 +3015,6 @@ function readAllDocDrafts() {
     list = JSON.parse(localStorage.getItem(DOC_DRAFTS_KEY) || '[]');
     if (!Array.isArray(list)) list = [];
   } catch (_) { list = []; }
-
-  // Migra rascunhos do formato antigo (um por modelo).
-  try {
-    const legacyKeys = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k && k.startsWith('rpg_doc_draft_')) legacyKeys.push(k);
-    }
-    if (legacyKeys.length) {
-      legacyKeys.forEach(k => {
-        let old = null;
-        try { old = JSON.parse(localStorage.getItem(k)); } catch (_) { old = null; }
-        if (old) list.push({ id: newDraftId(), owner: currentUser?.id || '', slug: k.replace('rpg_doc_draft_', ''), savedAt: new Date().toISOString(), fields: { ...old, caseId: '' } });
-        localStorage.removeItem(k);
-      });
-      writeDocDrafts(list);
-    }
-  } catch (_) { /* armazenamento indisponível */ }
   return list;
 }
 
@@ -1801,15 +3112,15 @@ function saveDocDraft() {
     draft = { id: newDraftId(), owner: currentUser?.id || '', slug, savedAt: now, fields };
     list.push(draft);
   }
-  if (!writeDocDrafts(list)) return alert('Não foi possível salvar o rascunho (armazenamento do navegador indisponível).');
+  if (!writeDocDrafts(list)) return alert('Não foi possível salvar o rascunho.');
   setDocEditing({ type: 'draft', id: draft.id });
   renderDocLibrary();
-  alert('Rascunho salvo neste navegador. Ele aparece na Biblioteca de Documentos, logo abaixo.');
+  alert('Rascunho salvo neste navegador.');
 }
 
 function loadDraftIntoGenerator(draft) {
   const sel = document.getElementById('docTemplateSelect');
-  if (allTemplates.some(t => t.slug === draft.slug)) sel.value = draft.slug;
+  if (Array.from(sel.options).some(o => o.value === draft.slug)) sel.value = draft.slug;
   applyTemplateChrome(allTemplates.find(t => t.slug === sel.value));
   const caseSel = document.getElementById('docCaseSelect');
   caseSel.value = allCases.some(c => c.id === draft.fields?.caseId) ? draft.fields.caseId : '';
@@ -1820,7 +3131,7 @@ function loadDraftIntoGenerator(draft) {
 function loadDocDraft() {
   const slug = document.getElementById('docTemplateSelect').value || 'default';
   const drafts = readDocDrafts().filter(d => d.slug === slug).sort((a, b) => String(b.savedAt).localeCompare(String(a.savedAt)));
-  if (drafts.length === 0) return alert('Nenhum rascunho salvo para este modelo. Veja a Biblioteca de Documentos abaixo para os demais.');
+  if (drafts.length === 0) return alert('Nenhum rascunho salvo para este modelo.');
   loadDraftIntoGenerator(drafts[0]);
 }
 
@@ -1833,7 +3144,7 @@ function editDocDraft(id) {
 }
 
 function deleteDocDraft(id) {
-  if (!confirm('Excluir este rascunho local? Esta ação não pode ser desfeita.')) return;
+  if (!confirm('Excluir este rascunho local?')) return;
   writeDocDrafts(readAllDocDrafts().filter(d => d.id !== id));
   if (editingDoc?.type === 'draft' && editingDoc.id === id) setDocEditing(null);
   renderDocLibrary();
@@ -1864,10 +3175,9 @@ function openDraftViewer(id) {
 function canManageDoc(d, c) {
   if (!d || !currentUser) return false;
   if (d._draft) return true;
-  if (d.template_slug === 'sentenca_final') return false; // a sentença consolidada é gerida pela conclusão do processo
-  if (hasRole(...MP_ROLES)) return true;
-  if (c && c.status === 'Concluída') return false;
-  return d.author_id === currentUser.id || (!!c && c.prosecutor_id === currentUser.id);
+  if (d.template_slug === 'sentenca_final') return false;
+  if (hasRole('admin')) return true;
+  return !!c && c.created_by === currentUser.id && c.status !== 'Concluída';
 }
 
 function editFromViewer() {
@@ -1921,11 +3231,11 @@ async function deleteSavedDoc(docId) {
   if (!d) return;
   const c = caseForDoc(d);
   if (!canManageDoc(d, c)) return alert('Você não tem permissão para excluir este documento.');
-  if (!confirm(`Excluir definitivamente o documento "${d.doc_title}" do processo ${c?.case_number || ''}? Esta ação não pode ser desfeita.`)) return;
+  if (!confirm(`Excluir definitivamente o documento "${d.doc_title}"?`)) return;
 
   const { data: removed, error } = await sb.from('case_documents').delete().eq('id', docId).select('id');
   if (error) return alert('Erro ao excluir documento: ' + error.message);
-  if (!removed || removed.length === 0) return alert('Não foi possível excluir: sem permissão. Execute o SQL atualizado no Supabase.');
+  if (!removed || removed.length === 0) return alert('Sem permissão para excluir.');
 
   if (editingDoc?.type === 'saved' && editingDoc.id === docId) setDocEditing(null);
   libraryDocs = libraryDocs.filter(x => x.id !== docId);
@@ -1958,13 +3268,38 @@ async function saveDocToSystem() {
   };
   const title = document.getElementById('fTitle').value;
 
+  // Integração automática STF -> Despacho Inicial / Pena Deferida no processo
+  if (!editingSaved && tpl?.category === 'stf') {
+    const kindMap = {
+      stf_despacho_inicial: 'despacho_inicial',
+      stf_pena_deferida: 'pena_deferida',
+      stf_decisao_interlocutoria: 'decisao_judicial',
+      stf_encaminhamento: 'encaminhamento'
+    };
+    const { error: rpcErr } = await sb.rpc('save_minister_document', {
+      p_case_id: caseId,
+      p_template_slug: slug,
+      p_doc_title: title,
+      p_doc_data: docData,
+      p_doc_kind: kindMap[slug] || 'despacho_inicial'
+    });
+    if (rpcErr) return alert('Erro ao registrar decisão ministerial: ' + rpcErr.message);
+
+    if (editingDoc?.type === 'draft') {
+      writeDocDrafts(readAllDocDrafts().filter(d => d.id !== editingDoc.id));
+      setDocEditing(null);
+    }
+    await Promise.all([loadCases(), loadDocLibrary()]);
+    return alert('Documento ministerial salvo! O processo e o campo Despacho do Juiz / Pena Deferida foram atualizados automaticamente.');
+  }
+
   if (editingSaved) {
     const { data: updated, error } = await sb.from('case_documents')
       .update({ doc_title: title, doc_data: docData, template_slug: tpl ? slug : editingDoc.doc.template_slug })
       .eq('id', editingDoc.id)
       .select()
       .single();
-    if (error || !updated) return alert('Não foi possível salvar a edição: ' + (error?.message || 'sem permissão (execute o SQL atualizado no Supabase).'));
+    if (error || !updated) return alert('Não foi possível salvar a edição: ' + (error?.message || 'sem permissão.'));
     setDocEditing(null);
     await loadDocLibrary();
     if (activeCaseId === caseId && !document.getElementById('caseDetailModal').classList.contains('hidden')) {
@@ -1992,9 +3327,6 @@ async function saveDocToSystem() {
   alert('Documento salvo e vinculado ao processo com sucesso!' + extra);
 }
 
-// ----------------------------------------------------------------------------
-// Biblioteca de documentos (vinculados a processos + rascunhos sem processo)
-// ----------------------------------------------------------------------------
 async function loadDocLibrary() {
   if (!currentUser) return;
   const { data } = await sb.from('case_documents').select('*').order('created_at', { ascending: false });
@@ -2071,8 +3403,9 @@ async function saveTemplateBase(id) {
   alert('Modelo atualizado!');
 }
 
-// Folha A4 (mm): a 1ª página usa o cabeçalho do próprio documento; nas seguintes
-// reserva-se um espaço superior (cabeçalho corrente) e um rodapé (numeração).
+// ============================================================================
+// EXPORTAÇÃO A4 (PDF & JPG)
+// ============================================================================
 const A4_MM = { w: 210, h: 297 };
 const A4_LAYOUT_MM = { nextTop: 18, bottom: 14 };
 
@@ -2099,7 +3432,6 @@ async function capturePaperCanvas(elementId) {
   clone.style.margin = '0';
   clone.style.boxShadow = 'none';
   document.body.appendChild(clone);
-  // Evita estourar o limite de altura de canvas dos navegadores em documentos muito longos.
   const scale = (src.offsetHeight * 2 > 30000) ? 1.4 : 2;
   try {
     return await html2canvas(clone, { scale, backgroundColor: paperBackgroundHex(elementId), useCORS: true, width: 794 });
@@ -2108,8 +3440,6 @@ async function capturePaperCanvas(elementId) {
   }
 }
 
-// Divide a captura em folhas A4. A quebra sempre ocorre numa linha em branco
-// (entre linhas de texto), nunca no meio de uma linha.
 function sliceCanvasIntoA4Pages(canvas, bgHex, headerLabel) {
   const W = canvas.width;
   const H = canvas.height;
@@ -2120,7 +3450,7 @@ function sliceCanvasIntoA4Pages(canvas, bgHex, headerLabel) {
 
   const data = canvas.getContext('2d').getImageData(0, 0, W, H).data;
   const [br, bg, bb] = hexToRgb(bgHex);
-  const inset = Math.round(W * 0.03); // ignora a borda lateral do papel
+  const inset = Math.round(W * 0.03);
   const tolerance = 30;
   const isBlankRow = y => {
     if (y < 0 || y >= H) return true;
@@ -2147,7 +3477,7 @@ function sliceCanvasIntoA4Pages(canvas, bgHex, headerLabel) {
     }
     ranges.push({ y0: y, y1: end, top });
     y = end;
-    while (y < H && isBlankRow(y)) y++; // descarta o vazio no início da próxima folha
+    while (y < H && isBlankRow(y)) y++;
   }
 
   const total = ranges.length;
@@ -2316,7 +3646,7 @@ async function addWhitelist(e) {
     document.getElementById('wlBadge').value = '';
     notice.innerHTML = `Matrícula gerada: <strong>${esc(badge)}</strong> — informe este código ao usuário para o cadastro.`;
     notice.classList.remove('hidden');
-    try { await navigator.clipboard.writeText(badge); notice.innerHTML += ' (copiada)'; } catch (_) { /* sem permissão de área de transferência */ }
+    try { await navigator.clipboard.writeText(badge); notice.innerHTML += ' (copiada)'; } catch (_) { /* ignore */ }
     await loadAdminPanel();
   } finally {
     btn.disabled = false;
@@ -2393,15 +3723,22 @@ async function markAllRead() {
 
 function setupTabs() {
   document.querySelectorAll('#mainNav .tab-btn').forEach(btn => {
-    btn.onclick = () => switchTab(btn.dataset.tab);
+    btn.onclick = () => {
+      switchTab(btn.dataset.tab);
+      closeSideNav();
+    };
   });
 }
 
 function switchTab(tab) {
   document.querySelectorAll('#mainNav .tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
-  document.getElementById(`tab-${tab}`).classList.remove('hidden');
+  document.getElementById(`tab-${tab}`)?.classList.remove('hidden');
   if (tab === 'docs') { updatePaperScales(); loadDocLibrary(); }
+  if (tab === 'rotation') loadRotationPanel();
+  if (tab === 'ministers' && hasRole('ministro', 'admin')) loadMinistersArea();
+  if (tab === 'forum') { loadForumAll(); loadPrivateConversations(); }
+  if (tab === 'profile') loadMyProfileForm();
   if (tab === 'audit' && hasRole(...MP_ROLES)) loadAuditLogs();
   if (tab === 'design' && hasRole('admin')) fillDesignForm();
 }
@@ -2426,7 +3763,6 @@ function closeModal(id) {
 function onModalBackdropClick(e, id) {
   if (e.target.id === id) closeModal(id);
 }
-
 
 // ============================================================================
 // RELÓGIO EM TEMPO REAL — HORÁRIO DE BRASÍLIA
@@ -2455,9 +3791,8 @@ function startBrasiliaClock() {
 // ============================================================================
 function canEditCaseData(c) {
   if (!c || !currentUser) return false;
-  if (hasRole(...MP_ROLES)) return true;
-  if (c.status === 'Concluída') return false;
-  return c.prosecutor_id === currentUser.id || c.created_by === currentUser.id;
+  if (hasRole('admin')) return true;
+  return c.created_by === currentUser.id && c.status !== 'Concluída';
 }
 
 async function openEditCase(caseId) {
@@ -2494,10 +3829,9 @@ async function saveCaseEdit(e) {
     };
     const { data: updated, error } = await sb.from('cases').update(payload).eq('id', caseId).select().single();
     if (error || !updated) {
-      return alert('Não foi possível salvar a edição: ' + (error?.message || 'sem permissão (execute o SQL atualizado no Supabase).'));
+      return alert('Não foi possível salvar a edição: ' + (error?.message || 'sem permissão.'));
     }
 
-    // Mantém a sentença consolidada (snapshot) em sincronia quando o processo já está concluído.
     if (updated.status === 'Concluída' && hasRole(...MP_ROLES)) {
       const { data: docs } = await sb.from('case_documents').select('id, doc_data').eq('case_id', caseId).eq('template_slug', 'sentenca_final');
       for (const d of (docs || [])) {
@@ -2528,7 +3862,7 @@ async function saveCaseEdit(e) {
 // MATRÍCULA AUTOMÁTICA (WHITELIST)
 // ============================================================================
 const ROLE_BADGE_PREFIX = {
-  admin: 'ADM', pgr: 'PGR', pge: 'PGE', corregedoria: 'COR', promotor: 'PRM',
+  admin: 'ADM', ministro: 'MIN', pgr: 'PGR', pge: 'PGE', corregedoria: 'COR', promotor: 'PRM',
   fbi_cid: 'FBI-CID', fbi_hrt: 'FBI-HRT', fbi_med: 'FBI-MED', advogado: 'ADV', defensoria: 'DEF'
 };
 
@@ -2588,8 +3922,8 @@ const DEFAULT_SITE_SETTINGS = {
   show_logo_docs: true
 };
 
-let currentSiteSettings = { ...DEFAULT_SITE_SETTINGS };   // o que está sendo exibido (inclui prévia)
-let savedSiteSettings = { ...DEFAULT_SITE_SETTINGS };     // último estado gravado no banco
+let currentSiteSettings = { ...DEFAULT_SITE_SETTINGS };
+let savedSiteSettings = { ...DEFAULT_SITE_SETTINGS };
 let pendingLogoFile = null;
 let pendingLogoPreviewUrl = null;
 let pendingLogoRemove = false;
@@ -2659,7 +3993,7 @@ function applySiteSettings(raw, persist = false) {
 
   if (persist) {
     savedSiteSettings = s;
-    try { localStorage.setItem(SITE_SETTINGS_CACHE_KEY, JSON.stringify(s)); } catch (_) { /* armazenamento indisponível */ }
+    try { localStorage.setItem(SITE_SETTINGS_CACHE_KEY, JSON.stringify(s)); } catch (_) { /* ignore */ }
   }
 }
 
@@ -2667,7 +4001,7 @@ function applyCachedSiteSettings() {
   try {
     const raw = localStorage.getItem(SITE_SETTINGS_CACHE_KEY);
     if (raw) applySiteSettings(JSON.parse(raw), true);
-  } catch (_) { /* cache inválido: ignora */ }
+  } catch (_) { /* ignore */ }
 }
 
 async function loadSiteSettings() {
@@ -2676,7 +4010,7 @@ async function loadSiteSettings() {
     if (error || !data) return;
     applySiteSettings(data, true);
     if (!document.getElementById('tab-design').classList.contains('hidden')) fillDesignForm();
-  } catch (_) { /* tabela ainda não criada: mantém o padrão */ }
+  } catch (_) { /* ignore */ }
 }
 
 function fillDesignForm() {
@@ -2719,7 +4053,7 @@ function readDesignForm() {
 
 function onDesignInput() {
   document.getElementById('dsLogoHeightLabel').textContent = document.getElementById('dsLogoHeight').value;
-  applySiteSettings(readDesignForm(), false); // prévia ao vivo, sem gravar
+  applySiteSettings(readDesignForm(), false);
 }
 
 function onDesignLogoSelected(input) {
@@ -2760,7 +4094,7 @@ async function saveSiteDesign() {
       const ext = (pendingLogoFile.name.split('.').pop() || 'png').toLowerCase().replace(/[^a-z0-9]/g, '');
       const path = `logo_${Date.now()}.${ext}`;
       const { error: upErr } = await sb.storage.from('site-assets').upload(path, pendingLogoFile, { upsert: false, contentType: pendingLogoFile.type || undefined });
-      if (upErr) return alert('Erro ao enviar o logo (o SQL atualizado foi executado?): ' + upErr.message);
+      if (upErr) return alert('Erro ao enviar o logo: ' + upErr.message);
       logoUrl = sb.storage.from('site-assets').getPublicUrl(path).data.publicUrl;
       logoPath = path;
     }
