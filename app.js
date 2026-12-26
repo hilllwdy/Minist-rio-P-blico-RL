@@ -323,10 +323,6 @@ window.addEventListener('DOMContentLoaded', async () => {
   const { data: { session } } = await sb.auth.getSession();
   if (session?.user) await onUserLoggedIn(session.user);
 
-  document.body.classList.remove('app-booting'); // <-- COLE AQUI (ainda dentro do bloco)
-
-  sb.auth.onAuthStateChange(async (_event, session) => {
-  if (session?.user) await onUserLoggedIn(session.user);
 
   sb.auth.onAuthStateChange(async (_event, session) => {
     if (session?.user) {
@@ -4376,7 +4372,7 @@ async function resetSiteDesign() {
   const { error } = await sb.from('site_settings').upsert(payload);
   if (error) return alert('Erro ao restaurar o padrão: ' + error.message);
   if (oldPath) await sb.storage.from('site-assets').remove([oldPath]);
-pendingLogoRemove = false;
+  pendingLogoRemove = false;
   applySiteSettings(payload, true);
   fillDesignForm();
   alert('Design padrão restaurado.');

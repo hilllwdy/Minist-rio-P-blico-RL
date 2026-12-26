@@ -1,3 +1,32 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Sistema Integrado de Justiça e Investigação · Flórida</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=Source+Serif+4:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="icon" id="siteFavicon" href="data:," />
+  <link rel="stylesheet" href="style.css?v=4" />
+  <style>
+    body.app-booting { opacity: 0; }
+    body { transition: opacity 0.15s ease; }
+  </style>
+  <script>
+    (function () {
+      try {
+        var raw = localStorage.getItem('rpg_site_settings_v1');
+        if (raw) {
+          var s = JSON.parse(raw);
+          var r = document.documentElement.style;
+          if (s.color_accent) r.setProperty('--accent', s.color_accent);
+          if (s.color_accent_light) r.setProperty('--accent-light', s.color_accent_light);
+          if (s.color_gold) r.setProperty('--gold', s.color_gold);
+          if (s.color_bg) r.setProperty('--bg', s.color_bg);
+        }
+      } catch (e) {}
+    })();
   </script>
 
   <!-- Supabase JS v2 + Exportação PDF/JPG -->
