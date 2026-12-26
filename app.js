@@ -4376,7 +4376,7 @@ async function resetSiteDesign() {
   const { error } = await sb.from('site_settings').upsert(payload);
   if (error) return alert('Erro ao restaurar o padrão: ' + error.message);
   if (oldPath) await sb.storage.from('site-assets').remove([oldPath]);
-  pendingLogoRemove = false;
+pendingLogoRemove = false;
   applySiteSettings(payload, true);
   fillDesignForm();
   alert('Design padrão restaurado.');
