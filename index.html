@@ -13,6 +13,11 @@
     body.app-booting { opacity: 0; }
     body { transition: opacity 0.15s ease; }
   </style>
+  <noscript><style>body.app-booting { opacity: 1; }</style></noscript>
+  <script>
+    // Segurança: mostra a página mesmo se algum carregamento falhar
+    setTimeout(function () { if (document.body) document.body.classList.remove('app-booting'); }, 5000);
+  </script>
   <script>
     (function () {
       try {
@@ -31,10 +36,10 @@
 
   <!-- Supabase JS v2 + Exportação PDF/JPG -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script async src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+  <script async src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 </head>
-<body>
+<body class="app-booting">
 
   <!-- BACKDROP DA NAVEGAÇÃO LATERAL ADAPTATIVA -->
   <div class="nav-backdrop hidden" id="navBackdrop" onclick="closeSideNav()"></div>
@@ -1099,6 +1104,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=4"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>
