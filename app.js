@@ -317,12 +317,14 @@ window.addEventListener('DOMContentLoaded', async () => {
   });
   document.addEventListener('keydown', handleKeyShortcuts);
 
-  await loadSiteSettings();
-  await loadPublicCases();
+  loadPublicCases();
 
-  const { data: { session } } = await sb.auth.getSession();
-  if (session?.user) await onUserLoggedIn(session.user);
-
+  try {
+    const [, { data: { session } }] = await Promise.all([loadSiteSettings(), sb.auth.getSession()]);
+    if (session?.user) await onUserLoggedIn(session.user);
+  } finally {
+    revealApp();
+  }
 
   sb.auth.onAuthStateChange(async (_event, session) => {
     if (session?.user) {
@@ -367,6 +369,11 @@ function initRoleSelects() {
   ).join('');
 }
 
+// Exibe a página só quando o design salvo e o menu do usuário já foram aplicados
+function revealApp() {
+  requestAnimationFrame(() => document.body.classList.remove('app-booting'));
+}
+
 async function onUserLoggedIn(user) {
   loadedUserId = user.id;
   currentUser = user;
@@ -380,6 +387,7 @@ async function onUserLoggedIn(user) {
   document.getElementById('btnOpenAuth').classList.add('hidden');
   document.getElementById('btnLogout').classList.remove('hidden');
   applyRoleVisibility();
+  revealApp();
 
   const divSelect = document.getElementById('cDivision');
   if (divSelect) {
